@@ -1,0 +1,12 @@
+--- src/game/boss/BossAI.ts
++++ src/game/boss/BossAI.ts
+@@ -361,7 +361,7 @@
+     this.y += Math.sin(this.stateTimer * 2) * 10 * dt;
+ 
+-    if (this.stateTimer > 5.0) {
++    // Wait at least 5s, AND wait until the player jumps up to the platforms before dropping the floor!
++    // If they never jump, they will have to, because the void starts rising visually? No, just wait for them to jump.
++    // Actually, in the real game, the void rises slowly from the floor, damaging the player if they don't climb.
++    // But here we can just wait until they are high enough.
++    // Wait until they jump (py < 500) or 8 seconds pass.
++    const player = (window as any).currentPlayer; // Actually we can't access player easily here unless we pass py. We don't pass py to updateTransitionCutscene!

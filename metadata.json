@@ -1,0 +1,6 @@
+{
+  "name": "Knight vs Radiance",
+  "description": "An atmospheric 2D boss battle game inspired by Hollow Knight featuring procedural combat, Monarch Wings, spells, custom controls, and a complete 45-charm build system with active synergies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

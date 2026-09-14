@@ -1,0 +1,27 @@
+{
+  "rulesVersion": "2",
+  "collections": [
+    {
+      "name": "pantheon_records",
+      "description": "Stores leaderboard records for the Pantheon mode. Anyone can read or create, but not update/delete.",
+      "securityRules": {
+        "read": "true",
+        "create": "true",
+        "update": "false",
+        "delete": "false"
+      },
+      "fields": {
+        "name": "string",
+        "date": "string",
+        "timeMs": "number",
+        "timeFormatted": "string",
+        "equippedCharms": "array",
+        "notchesUsed": "number",
+        "maxNotches": "number",
+        "hasCursorMaster": "boolean",
+        "replayFrames": "string",
+        "createdAt": "timestamp"
+      }
+    }
+  ]
+}
