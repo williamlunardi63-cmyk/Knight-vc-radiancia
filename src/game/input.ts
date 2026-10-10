@@ -71,6 +71,11 @@ export class Input {
   private cachedCanvasRect: DOMRect | null = null;
   private lastRectTime: number = 0;
 
+  invalidateRectCache() {
+    this.cachedCanvasRect = null;
+    this.lastRectTime = 0;
+  }
+
   getCanvasMousePos(canvas: HTMLCanvasElement): { x: number; y: number } {
     const now = performance.now();
     if (!this.cachedCanvasRect || now - this.lastRectTime > 250) {

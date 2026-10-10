@@ -88,10 +88,10 @@ class PantheonManagerClass {
     return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
   }
 
-  public recordFrame(knightX: number, knightY: number, bossHpPercent: number, actionState: string = 'idle') {
+  public recordFrame(knightX: number, knightY: number, bossHpPercent: number, actionState: string = 'idle', bossX?: number, bossY?: number, bossState?: string, knightDir?: number) {
     if (!this.active) return;
     const nowMs = this.getElapsedMs();
-    if (nowMs - this.lastRecordTime > 200 || this.replayFrames.length === 0) {
+    if (nowMs - this.lastRecordTime > 100 || this.replayFrames.length === 0) {
       this.lastRecordTime = nowMs;
       this.replayFrames.push({
         timeMs: nowMs,
@@ -99,7 +99,11 @@ class PantheonManagerClass {
         knightY,
         bossHpPercent,
         bossId: this.getCurrentBossId(),
-        actionState
+        actionState,
+        bossX,
+        bossY,
+        bossState,
+        knightDir
       });
     }
   }
@@ -126,6 +130,10 @@ class PantheonManagerClass {
     this.replayFrames = [];
     this.lastRecordTime = 0;
 
+    if ((window as any).Achievements) {
+      (window as any).Achievements.onPantheonRunStarted();
+    }
+
     const firstBoss = PANTHEON_BOSS_SEQUENCE[0];
     BossManager.setActiveBoss(firstBoss);
 
@@ -148,6 +156,11 @@ class PantheonManagerClass {
       return { hasNext: true, nextBossId };
     } else {
       // Pantheon conquered!
+      if ((window as any).Achievements) {
+        const equipped = CharmManager.getEquippedCharms();
+        const hasPets = equipped.some(c => ['grimmchild', 'weaversong', 'glowing_womb'].includes(c.id));
+        (window as any).Achievements.onPantheonCleared(hasPets);
+      }
       this.completed = true;
       const finalMs = this.getElapsedMs();
       const finalTimeFormatted = this.getFormattedTime();

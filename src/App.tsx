@@ -11,11 +11,109 @@ import { MenuGamepadController } from './game/MenuGamepadController';
 import { motion, AnimatePresence } from 'motion/react';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { BossManager } from './game/boss/BossRegistry';
+import { AchievementToast } from './components/Achievements/AchievementToast';
+import { AudioManager } from './audio/AudioManager';
+import { downloadGamePackage } from './utils/gameDownloader';
+import { PCInstallModal } from './components/PCInstallModal';
+import { Download, Sparkles } from 'lucide-react';
 
 export default function App() {
   const [view, setView] = useState<'start' | 'playing' | 'gameover' | 'victory'>('start');
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [downloadToast, setDownloadToast] = useState<{ message: string; pwaPrompted: boolean } | null>(null);
+  const [showPCInstallModal, setShowPCInstallModal] = useState(false);
   usePWAInstall(); // Initialize PWA globally
+
+  // Secret code: 'aa dd 22' to download/install game
+  useEffect(() => {
+    let keyBuffer: string[] = [];
+    let isTriggering = false;
+
+    const handleKeyDown = async (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+
+      let char: string | null = null;
+      if (e.key) {
+        const k = e.key.toLowerCase();
+        if (k === 'a' || k === 'd' || k === '2' || k === ' ') {
+          char = k;
+        }
+      }
+      if (!char) {
+        if (e.code === 'KeyA') char = 'a';
+        else if (e.code === 'KeyD') char = 'd';
+        else if (e.code === 'Digit2' || e.code === 'Numpad2') char = '2';
+        else if (e.code === 'Space') char = ' ';
+      }
+
+      if (char) {
+        // Prevent space from accidentally clicking a focused button if typing the secret code
+        const currentClean = keyBuffer.join('').replace(/\s+/g, '');
+        if (char === ' ' && currentClean.includes('aa')) {
+          e.preventDefault();
+        }
+
+        keyBuffer.push(char);
+        if (keyBuffer.length > 20) {
+          keyBuffer.shift();
+        }
+
+        const clean = keyBuffer.join('').replace(/\s+/g, '');
+        if (clean.endsWith('aadd22') && !isTriggering) {
+          isTriggering = true;
+          keyBuffer = [];
+          AudioManager.playSound('achievement');
+          if ((window as any).Achievements) {
+            (window as any).Achievements.onSecretCodeUsed('AADD22');
+          }
+
+          setShowPCInstallModal(true);
+          const result = await downloadGamePackage();
+
+          setDownloadToast({
+            message: '✦ CÓDIGO "AA DD 22" ATIVADO: JOGO BAIXADO PARA O SEU COMPUTADOR! ✦ Pacote Completo (.zip) e Inicializador (.bat) prontos!',
+            pwaPrompted: result.pwaPrompted
+          });
+
+          setTimeout(() => {
+            isTriggering = false;
+          }, 3000);
+
+          setTimeout(() => {
+            setDownloadToast(null);
+          }, 7000);
+        }
+      }
+    };
+
+    const handleSecretDownloadEvent = (e: any) => {
+      const pwaPrompted = e.detail?.pwaPrompted;
+      setShowPCInstallModal(true);
+      setDownloadToast({
+        message: '✦ CÓDIGO "AA DD 22" ATIVADO: JOGO BAIXADO PARA O SEU COMPUTADOR! ✦ Pacote Completo (.zip) e Inicializador (.bat) prontos!',
+        pwaPrompted: !!pwaPrompted
+      });
+      setTimeout(() => {
+        setDownloadToast(null);
+      }, 7000);
+    };
+
+    const handleOpenPCModal = () => {
+      setShowPCInstallModal(true);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('secret-download-triggered', handleSecretDownloadEvent);
+    window.addEventListener('open-pc-install-modal', handleOpenPCModal);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('secret-download-triggered', handleSecretDownloadEvent);
+      window.removeEventListener('open-pc-install-modal', handleOpenPCModal);
+    };
+  }, []);
 
   const renderVictoryScreen = () => {
     const activeBoss = BossManager.getActiveBossId();
@@ -48,6 +146,15 @@ export default function App() {
         dropShadowClass = "drop-shadow-[0_0_30px_rgba(245,158,11,0.5)]";
         buttonClass = "border-amber-700 text-amber-500 hover:bg-amber-900/30 hover:text-amber-400";
         break;
+      case 'radiance':
+        if (BossManager.isAtomic()) {
+          title = "A Deusa<br/>Colapsada";
+          subtitle = "A Radiância Atômica foi extinta.";
+          textColorClass = "text-cyan-400";
+          dropShadowClass = "drop-shadow-[0_0_40px_rgba(6,182,212,0.6)]";
+          buttonClass = "border-cyan-700 text-cyan-400 hover:bg-cyan-900/30 hover:text-cyan-300";
+        }
+        break;
       case 'aura_eterna':
       default:
         // Defaults to Aura Eterna/Radiance style
@@ -76,11 +183,44 @@ export default function App() {
   };
 
   useEffect(() => {
+    // Unregister any stale service workers in development environment
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator && (import.meta as any).env?.DEV) {
+      navigator.serviceWorker.getRegistrations().then((registrations) => {
+        for (const reg of registrations) {
+          reg.unregister().catch(() => {});
+        }
+      }).catch(() => {});
+    }
+
+    const isIgnoredError = (msg: string) => {
+      if (!msg) return true;
+      const lower = msg.toLowerCase();
+      return (
+        lower.includes('serviceworker') ||
+        lower.includes('service worker') ||
+        lower.includes('dev-sw') ||
+        lower.includes('redirect') ||
+        lower.includes('script error') ||
+        lower.includes('websocket') ||
+        lower.includes('failed to register a serviceworker')
+      );
+    };
+
     const handleError = (event: ErrorEvent) => {
-      setGlobalError(event.message || 'Erro desconhecido');
+      const msg = event.message || event.error?.message || '';
+      if (isIgnoredError(msg)) {
+        console.warn('Ignored non-fatal background error:', msg);
+        return;
+      }
+      setGlobalError(msg || 'Erro desconhecido');
     };
     const handleRejection = (event: PromiseRejectionEvent) => {
-      setGlobalError(String(event.reason || 'Erro em promessa'));
+      const msg = String(event.reason?.message || event.reason || '');
+      if (isIgnoredError(msg)) {
+        console.warn('Ignored non-fatal background rejection:', msg);
+        return;
+      }
+      setGlobalError(msg || 'Erro em promessa');
     };
 
     window.addEventListener('error', handleError);
@@ -153,6 +293,7 @@ export default function App() {
               key="playing"
               onGameOver={() => setView('gameover')} 
               onVictory={() => setView('victory')} 
+              onBackToMenu={() => setView('start')}
             />
           )}
 
@@ -211,6 +352,40 @@ export default function App() {
           </div>
         </div>
       )}
+      {downloadToast && (
+        <motion.div
+          initial={{ opacity: 0, y: -40, scale: 0.95 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -30, scale: 0.95 }}
+          className="fixed top-6 z-[10000] px-6 py-4 bg-slate-900/95 border-2 border-amber-400 rounded-2xl shadow-[0_0_40px_rgba(251,191,36,0.45)] backdrop-blur-md flex items-center gap-4 text-amber-200 select-none max-w-lg mx-4"
+        >
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400 flex items-center justify-center text-amber-300 flex-shrink-0">
+            <Download className="w-5 h-5 animate-bounce" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-serif font-black tracking-widest text-amber-300 uppercase flex items-center gap-1.5 mb-0.5">
+              <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
+              <span>Sequência Secreta Reconhecida</span>
+            </div>
+            <p className="text-xs font-serif text-slate-200 leading-snug">
+              {downloadToast.message}
+            </p>
+          </div>
+          <button
+            onClick={() => setDownloadToast(null)}
+            className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded-lg hover:bg-slate-800 transition-colors"
+          >
+            ✕
+          </button>
+        </motion.div>
+      )}
+
+      <PCInstallModal 
+        isOpen={showPCInstallModal} 
+        onClose={() => setShowPCInstallModal(false)} 
+      />
+
+      <AchievementToast />
     </div>
   );
 }

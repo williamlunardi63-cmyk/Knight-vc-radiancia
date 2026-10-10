@@ -261,10 +261,11 @@ export class ArenaManager {
   draw(ctx: CanvasRenderingContext2D) {
     const camY = this.camY;
 
-    // 1. Draw Platforms
+    // 1. Draw Platforms (Frustum Culled for smooth 60fps performance)
     for (const plat of this.platforms) {
       if (plat.isBroken) continue;
       const drawY = plat.y - camY;
+      if (drawY + plat.h < -60 || drawY > GAME_HEIGHT + 60) continue;
       ctx.save();
 
       if (plat.isMainFloor) {
@@ -318,9 +319,10 @@ export class ArenaManager {
       ctx.restore();
     }
 
-    // 2. Draw Spike Zones
+    // 2. Draw Spike Zones (Frustum Culled)
     for (const z of this.spikeZones) {
       const drawY = z.y - camY;
+      if (drawY + z.h < -60 || drawY > GAME_HEIGHT + 60) continue;
       ctx.save();
 
       if (z.state === 'warning') {

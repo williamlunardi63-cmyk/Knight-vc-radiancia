@@ -17,6 +17,10 @@ export interface ReplayFrame {
   bossHpPercent: number;
   bossId: string;
   actionState: string;
+  bossX?: number;
+  bossY?: number;
+  bossState?: string;
+  knightDir?: number;
 }
 
 export interface PantheonRecord {
@@ -30,6 +34,8 @@ export interface PantheonRecord {
   maxNotches: number;
   hasCursorMaster: boolean;
   replayFrames: ReplayFrame[];
+  videoUrl?: string; // Ex: https://youtube.com/...
+  hasCloudVideo?: boolean;
   rank?: number;
 }
 
@@ -59,12 +65,24 @@ export class PantheonLeaderboard {
           notchesUsed: data.notchesUsed || 0,
           maxNotches: data.maxNotches || 0,
           hasCursorMaster: !!data.hasCursorMaster,
-          replayFrames: replayFrames
+          replayFrames: replayFrames,
+          hasCloudVideo: !!data.hasCloudVideo
         });
       });
       
+      // Also merge with any local records
+      const local = this.getLocalRecords();
+      for (const loc of local) {
+        if (!records.some(r => r.id === loc.id || (r.name.toLowerCase() === loc.name.toLowerCase() && !!r.hasCursorMaster === !!loc.hasCursorMaster))) {
+          records.push(loc);
+        }
+      }
+
       records.sort((a, b) => a.timeMs - b.timeMs);
       records.forEach((r, idx) => { r.rank = idx + 1; });
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+      } catch (err) {}
       return records;
     } catch (e) {
       console.error('Failed to load Pantheon leaderboard from Firebase', e);
@@ -87,7 +105,7 @@ export class PantheonLeaderboard {
     return [];
   }
 
-  static async addRecord(name: string, timeMs: number, timeFormatted: string, replayFrames: ReplayFrame[] = []): Promise<PantheonRecord> {
+  static async addRecord(name: string, timeMs: number, timeFormatted: string, replayFrames: ReplayFrame[] = []): Promise<{ record: PantheonRecord, isNewBest: boolean }> {
     const rawCharms = CharmManager.getEquippedCharms();
     const hasCursorMaster = rawCharms.some(c => c.id === 'cursor_master');
 
@@ -113,8 +131,11 @@ export class PantheonLeaderboard {
       notchesUsed: CharmManager.getUsedNotches(),
       maxNotches: CharmManager.getMaxNotches(),
       hasCursorMaster,
-      replayFrames: replayFrames.length > 0 ? replayFrames : generateFallbackReplay(timeMs)
+      replayFrames: replayFrames.length > 0 ? replayFrames : generateFallbackReplay(timeMs),
+      hasCloudVideo: false // Will be updated if video is uploaded
     };
+
+    let isNewBest = true;
 
     try {
       // Logic for submitting or updating best record in Firebase
@@ -135,12 +156,14 @@ export class PantheonLeaderboard {
             maxNotches: CharmManager.getMaxNotches(),
             hasCursorMaster,
             replayFrames: JSON.stringify(newRecord.replayFrames),
+            hasCloudVideo: newRecord.hasCloudVideo ?? false,
             createdAt: new Date().toISOString()
           });
           newRecord.id = existingRecord.id;
         } else {
           // Keep existing, no upload required
-          return existingRecord;
+          isNewBest = false;
+          return { record: existingRecord, isNewBest };
         }
       } else {
         // Create new
@@ -155,6 +178,7 @@ export class PantheonLeaderboard {
           maxNotches: CharmManager.getMaxNotches(),
           hasCursorMaster,
           replayFrames: JSON.stringify(newRecord.replayFrames),
+          hasCloudVideo: newRecord.hasCloudVideo ?? false,
           createdAt: new Date().toISOString()
         });
       }
@@ -167,33 +191,68 @@ export class PantheonLeaderboard {
       console.error('Failed to save record to Firebase leaderboard', e);
       // Fallback local save
       let localRecs = this.getLocalRecords();
+      
+      const existingRecord = localRecs.find(r => r.name.toLowerCase() === cleanName.toLowerCase() && !!r.hasCursorMaster === !!hasCursorMaster);
+      if (existingRecord) {
+        if (timeMs < existingRecord.timeMs) {
+          newRecord.id = existingRecord.id;
+        } else {
+          isNewBest = false;
+          return { record: existingRecord, isNewBest };
+        }
+      }
+      
       localRecs = AccountManager.submitOrUpdateRecord(cleanName, newRecord, localRecs);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(localRecs));
     }
 
-    return newRecord;
+    return { record: newRecord, isNewBest };
   }
 
   static async clearRecords() {
-    // Note: clearing all records is hard without admin SDK, usually delete one by one.
-    // Assuming Knightzinho can do this from UI
     try {
       const records = await this.getRecords();
       for (const rec of records) {
         await deleteDoc(doc(db, COLLECTION_NAME, rec.id));
       }
+      localStorage.removeItem(STORAGE_KEY);
     } catch (e) {
       console.error(e);
+      localStorage.removeItem(STORAGE_KEY);
     }
   }
 
   static async deleteRecord(id: string): Promise<PantheonRecord[]> {
     try {
-      await deleteDoc(doc(db, COLLECTION_NAME, id));
+      console.log(`[Leaderboard] Requested deletion of record ID: ${id}`);
+      const recordRef = doc(db, COLLECTION_NAME, id);
+      
+      // Try to delete from Cloud (Firestore)
+      try {
+        await deleteDoc(recordRef);
+        console.log(`[Leaderboard] Successfully deleted record ${id} from Firestore`);
+      } catch (cloudErr) {
+        console.warn(`[Leaderboard] Could not delete record ${id} from cloud (might only exist locally):`, cloudErr);
+      }
+
+      // Always filter from local storage to ensure it disappears for the current user
+      let localRecs = this.getLocalRecords();
+      const originalCount = localRecs.length;
+      const filtered = localRecs.filter(r => r.id !== id);
+      
+      if (filtered.length !== originalCount) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+        console.log(`[Leaderboard] Removed record ${id} from LocalStorage`);
+      } else {
+        console.log(`[Leaderboard] Record ${id} was not found in LocalStorage`);
+      }
+
+      // Important: Force a hard fetch of records to update the UI correctly
       return await this.getRecords();
     } catch (e) {
-      console.error('Failed to delete record', e);
-      return [];
+      console.error('[Leaderboard] Critical failure during delete record operation:', e);
+      // Fallback: return current local state so UI doesn't break
+      return this.getLocalRecords();
     }
   }
 
@@ -226,7 +285,11 @@ function generateFallbackReplay(totalTimeMs: number): ReplayFrame[] {
       knightY: 300 + Math.cos(progress * Math.PI * 6) * 50,
       bossHpPercent: Math.max(0, 100 - progress * 100),
       bossId: bosses[bossIdx],
-      actionState: i % 2 === 0 ? 'slash' : 'dash'
+      actionState: i % 2 === 0 ? 'slash' : 'dash',
+      bossX: 600,
+      bossY: 220,
+      bossState: 'IDLE',
+      knightDir: i % 2 === 0 ? 1 : -1
     });
   }
   return frames;

@@ -1,5 +1,6 @@
 import { CharmBuildState } from './types';
 import { CHARM_DATABASE } from './database';
+import { AccountManager } from '../game/pantheon/AccountManager';
 
 const STORAGE_KEY = 'knight_charms_save_v1';
 const MAX_NOTCHES = 11;
@@ -37,7 +38,8 @@ export const SaveManager = {
 
   load(): CharmBuildState {
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
+      const account = AccountManager.getCurrentAccount();
+      let data = account?.charms ? JSON.stringify(account.charms) : localStorage.getItem(STORAGE_KEY);
       if (!data) return this.getDefaultState();
       const parsed = JSON.parse(data) as Partial<CharmBuildState>;
       
@@ -66,6 +68,7 @@ export const SaveManager = {
   save(state: CharmBuildState) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      AccountManager.updateUserCharms(state);
     } catch (e) {
       console.warn('Failed to save charms to localStorage', e);
     }

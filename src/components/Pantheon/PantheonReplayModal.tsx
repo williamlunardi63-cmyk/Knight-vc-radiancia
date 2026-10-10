@@ -6,10 +6,11 @@ import { AudioManager } from '../../audio/AudioManager';
 
 interface PantheonReplayModalProps {
   record: PantheonRecord;
+  videoUrl?: string | null;
   onClose: () => void;
 }
 
-export function PantheonReplayModal({ record, onClose }: PantheonReplayModalProps) {
+export function PantheonReplayModal({ record, videoUrl, onClose }: PantheonReplayModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
@@ -63,41 +64,68 @@ export function PantheonReplayModal({ record, onClose }: PantheonReplayModalProp
     ctx.fillRect(0, height - 90, width, 10);
 
     // Find current frame interpolation
-    let activeFrame = frames[0];
+    let frame1 = frames[0];
+    let frame2 = frames[0];
+    
     for (let i = 0; i < frames.length; i++) {
       if (frames[i].timeMs <= currentTimeMs) {
-        activeFrame = frames[i];
+        frame1 = frames[i];
+        frame2 = frames[i + 1] || frames[i];
       } else {
         break;
       }
     }
 
-    const bossId = activeFrame?.bossId || 'absolute_knight';
-    const bossHp = activeFrame?.bossHpPercent ?? 100;
-    const knightX = activeFrame ? (activeFrame.knightX / 1200) * width : width / 2;
-    const knightY = activeFrame ? (activeFrame.knightY / 800) * height : height - 150;
-    const action = activeFrame?.actionState || 'idle';
+    let lerpFactor = 0;
+    if (frame2 && frame2.timeMs > frame1.timeMs) {
+      lerpFactor = (currentTimeMs - frame1.timeMs) / (frame2.timeMs - frame1.timeMs);
+    }
+
+    const bossId = frame1?.bossId || 'radiance';
+    const bossHp = frame1?.bossHpPercent ?? 100;
+    
+    // Lerp positions
+    const kXRaw = frame1.knightX + (frame2.knightX - frame1.knightX) * lerpFactor;
+    const kYRaw = frame1.knightY + (frame2.knightY - frame1.knightY) * lerpFactor;
+    const bXRaw = (frame1.bossX ?? 900) + ((frame2.bossX ?? 900) - (frame1.bossX ?? 900)) * lerpFactor;
+    const bYRaw = (frame1.bossY ?? 360) + ((frame2.bossY ?? 360) - (frame1.bossY ?? 360)) * lerpFactor;
+
+    const knightX = (kXRaw / 1200) * width;
+    const knightY = (kYRaw / 800) * height;
+    const action = frame1?.actionState || 'idle';
+    
+    const bossX = (bXRaw / 1200) * width;
+    const bossY = (bYRaw / 800) * height;
+    const bossState = frame1?.bossState || 'IDLE';
+    const knightDir = frame1?.knightDir ?? 1;
 
     // Draw Boss silhouette
     ctx.save();
     ctx.fillStyle = bossId === 'radiance' ? '#fef08a' : bossId === 'moon_lord' ? '#38bdf8' : '#f59e0b';
+    if (bossId === 'aura_eterna') ctx.fillStyle = '#f43f5e';
     ctx.shadowColor = ctx.fillStyle;
-    ctx.shadowBlur = 20;
+    ctx.shadowBlur = bossState !== 'IDLE' ? 30 : 15;
     ctx.beginPath();
-    ctx.arc(width * 0.75, height * 0.45, 45, 0, Math.PI * 2);
+    ctx.arc(bossX, bossY, bossState !== 'IDLE' ? 50 : 40, 0, Math.PI * 2);
     ctx.fill();
+    
+    // Boss State text indication
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(bossState.replace(/_/g, ' '), bossX, bossY - 60);
     ctx.restore();
 
     // Boss Name & HP Bar
     ctx.fillStyle = '#cbd5e1';
     ctx.font = 'bold 12px serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`Chefe: ${bossId.replace('_', ' ').toUpperCase()}`, width * 0.75, height * 0.25);
+    ctx.fillText(`Chefe: ${bossId.replace('_', ' ').toUpperCase()}`, width * 0.5, 30);
 
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(width * 0.65, height * 0.28, width * 0.2, 8);
+    ctx.fillRect(width * 0.35, 40, width * 0.3, 8);
     ctx.fillStyle = '#ef4444';
-    ctx.fillRect(width * 0.65, height * 0.28, (width * 0.2) * (bossHp / 100), 8);
+    ctx.fillRect(width * 0.35, 40, (width * 0.3) * (bossHp / 100), 8);
 
     // Draw Knight
     ctx.save();
@@ -105,7 +133,13 @@ export function PantheonReplayModal({ record, onClose }: PantheonReplayModalProp
     ctx.shadowColor = '#38bdf8';
     ctx.shadowBlur = action !== 'idle' ? 15 : 5;
     ctx.beginPath();
-    ctx.arc(knightX, knightY, 16, 0, Math.PI * 2);
+    ctx.arc(knightX, knightY, 14, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Direction indicator
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(knightX + (knightDir * 8), knightY - 2, 4, 0, Math.PI * 2);
     ctx.fill();
 
     // Action indicator effect
@@ -113,11 +147,12 @@ export function PantheonReplayModal({ record, onClose }: PantheonReplayModalProp
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.arc(knightX, knightY, 30, 0, Math.PI);
+      // Draw arc in the direction the knight is facing
+      ctx.arc(knightX, knightY, 28, knightDir > 0 ? -Math.PI/4 : Math.PI*3/4, knightDir > 0 ? Math.PI/4 : Math.PI*5/4);
       ctx.stroke();
     } else if (action === 'dash') {
       ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
-      ctx.fillRect(knightX - 35, knightY - 10, 50, 20);
+      ctx.fillRect(knightX - (knightDir > 0 ? 35 : 0), knightY - 10, 35, 20);
     }
     ctx.restore();
   };
@@ -156,72 +191,90 @@ export function PantheonReplayModal({ record, onClose }: PantheonReplayModalProp
         </div>
 
         {/* Replay Canvas Stage */}
-        <div className="relative w-full aspect-[16/9] bg-slate-950 overflow-hidden flex items-center justify-center border-b border-slate-800">
-          <canvas
-            ref={canvasRef}
-            width={800}
-            height={450}
-            className="w-full h-full object-contain"
-          />
-
-          <div className="absolute top-4 left-4 px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-700 text-xs font-mono text-amber-300 backdrop-blur-md flex items-center gap-2">
-            <Timer className="w-4 h-4 text-amber-400" />
-            <span>{Math.floor(currentTimeMs / 1000)}s / {Math.floor(totalDurationMs / 1000)}s</span>
-          </div>
-
-          <div className="absolute top-4 right-4 px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-700 text-xs font-sans text-slate-300 backdrop-blur-md">
-            {record.hasCursorMaster ? (
-              <span className="text-yellow-400 font-bold flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" /> Speedrun de Cursor
-              </span>
-            ) : (
-              <span className="text-slate-400 font-bold">Speedrun Padrão</span>
-            )}
-          </div>
-        </div>
-
-        {/* Controls Bar */}
-        <div className="p-6 bg-slate-900/90 flex flex-col gap-4">
-          {/* Scrubber */}
-          <div 
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const clickX = e.clientX - rect.left;
-              const ratio = Math.max(0, Math.min(1, clickX / rect.width));
-              setCurrentTimeMs(ratio * totalDurationMs);
-            }}
-            className="relative w-full h-3 bg-slate-950 rounded-full cursor-pointer border border-slate-800 overflow-hidden"
-          >
-            <div 
-              className="absolute top-0 left-0 h-full bg-gradient-to-r from-amber-500 to-yellow-400 rounded-full transition-all"
-              style={{ width: `${progressPercent}%` }}
+        {videoUrl ? (
+          <div className="relative w-full aspect-[16/9] bg-slate-950 overflow-hidden flex items-center justify-center border-b border-slate-800">
+            <video
+              src={videoUrl}
+              autoPlay
+              controls
+              className="w-full h-full object-contain outline-none"
             />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => { AudioManager.playSound('select'); setIsPlaying(!isPlaying); }}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl font-bold font-serif text-xs uppercase tracking-wider transition-all flex items-center gap-2 shadow-[0_0_15px_rgba(245,158,11,0.3)]"
-              >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                <span>{isPlaying ? 'Pausar' : 'Reproduzir'}</span>
-              </button>
-
-              <button
-                onClick={() => { AudioManager.playSound('select'); setCurrentTimeMs(0); setIsPlaying(true); }}
-                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition-all"
-                title="Reiniciar Replay"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="text-xs text-slate-400 font-sans italic">
-              Simulação de Replay baseada em frames de telemetria da tentativa.
+            <div className="absolute top-4 right-4 px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-700 text-xs font-sans text-slate-300 backdrop-blur-md">
+              <span className="text-amber-400 font-bold flex items-center gap-1.5">
+                <Play className="w-3.5 h-3.5" /> Gravação Original
+              </span>
             </div>
           </div>
-        </div>
+        ) : (
+          <>
+            <div className="relative w-full aspect-[16/9] bg-slate-950 overflow-hidden flex items-center justify-center border-b border-slate-800">
+              <canvas
+                ref={canvasRef}
+                width={800}
+                height={450}
+                className="w-full h-full object-contain"
+              />
+
+              <div className="absolute top-4 left-4 px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-700 text-xs font-mono text-amber-300 backdrop-blur-md flex items-center gap-2">
+                <Timer className="w-4 h-4 text-amber-400" />
+                <span>{Math.floor(currentTimeMs / 1000)}s / {Math.floor(totalDurationMs / 1000)}s</span>
+              </div>
+
+              <div className="absolute top-4 right-4 px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-700 text-xs font-sans text-slate-300 backdrop-blur-md">
+                {record.hasCursorMaster ? (
+                  <span className="text-yellow-400 font-bold flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" /> Speedrun de Cursor
+                  </span>
+                ) : (
+                  <span className="text-slate-400 font-bold">Speedrun Padrão</span>
+                )}
+              </div>
+            </div>
+
+            {/* Controls Bar */}
+            <div className="p-6 bg-slate-900/90 flex flex-col gap-4">
+              {/* Scrubber */}
+              <div 
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const clickX = e.clientX - rect.left;
+                  const ratio = Math.max(0, Math.min(1, clickX / rect.width));
+                  setCurrentTimeMs(ratio * totalDurationMs);
+                }}
+                className="relative w-full h-3 bg-slate-950 rounded-full cursor-pointer border border-slate-800 overflow-hidden"
+              >
+                <div 
+                  className="absolute top-0 left-0 h-full bg-gradient-to-r from-amber-500 to-yellow-400 rounded-full transition-all"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => { AudioManager.playSound('select'); setIsPlaying(!isPlaying); }}
+                    className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl font-bold font-serif text-xs uppercase tracking-wider transition-all flex items-center gap-2 shadow-[0_0_15px_rgba(245,158,11,0.3)]"
+                  >
+                    {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                    <span>{isPlaying ? 'Pausar' : 'Reproduzir'}</span>
+                  </button>
+
+                  <button
+                    onClick={() => { AudioManager.playSound('select'); setCurrentTimeMs(0); setIsPlaying(true); }}
+                    className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition-all"
+                    title="Reiniciar Replay"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="text-xs text-slate-400 font-sans italic">
+                  Simulação de Replay baseada em frames de telemetria da tentativa.
+                </div>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </motion.div>
   );

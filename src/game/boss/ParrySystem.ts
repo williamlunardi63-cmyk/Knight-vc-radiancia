@@ -24,6 +24,9 @@ export class ParrySystem {
     clashX?: number,
     clashY?: number
   ): boolean {
+    if ((window as any).Achievements) {
+      (window as any).Achievements.onParry();
+    }
     player.invulnTimer = 0.55;
     player.hasCounterBuff = true;
     player.counterBuffTimer = 2.8;

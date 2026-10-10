@@ -13,12 +13,15 @@ import { AbsoluteKnightArena } from './boss/AbsoluteKnightArena';
 import { ArenaManager } from './boss/ArenaManager';
 import { AuraEternaArena } from './boss/AuraEternaArena';
 import { MoonLordArena } from './boss/MoonLordArena';
+import { drawSelectedBackground } from './backgrounds';
 import { BossPhase, BossAttackType, BOSS_TOTAL_HEALTH } from './boss/types';
 import { DamageSystem } from './damage/DamageSystem';
 import { ParrySystem } from './boss/ParrySystem';
 import { CombatFxManager } from './combatFx';
 import { SettingsManager } from './settings';
 import { PantheonManager } from './pantheon/PantheonManager';
+
+import { VideoRecorder } from '../utils/videoRecorder';
 
 export enum PlayerState {
   NORMAL = 'NORMAL',
@@ -182,160 +185,235 @@ export class PlayerHitbox {
     const alpha = Math.max(0, 1 - progress);
     
     if (this.type === 'nail_side') {
+      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
       ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing * this.scale, this.scale);
+      ctx.scale(this.facing * visualScale, visualScale);
       
-      // Colossal Combo Aura (Longnail + Mark of Pride synergy)
-      if (this.scale >= 1.4) {
-        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.75})`;
-        ctx.lineWidth = 22 * (1 - progress * 0.4);
+      // Sinergia Ferrão Longo + Marca do Orgulho (Proporção elegante e equilibrada)
+      if (this.scale >= 1.25) {
+        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.65})`;
+        ctx.lineWidth = 14 * (1 - progress * 0.35);
         ctx.shadowColor = '#60a5fa';
-        ctx.shadowBlur = 18;
+        ctx.shadowBlur = 12;
         ctx.beginPath();
-        ctx.arc(-10, 0, 52, -Math.PI * 0.48, Math.PI * 0.48, false);
+        ctx.arc(-10, 0, 50, -Math.PI * 0.46, Math.PI * 0.46, false);
         ctx.stroke();
         ctx.shadowBlur = 0;
       }
 
-      // Outer white blade slash
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
-      ctx.lineWidth = 14 * (1 - progress * 0.5);
+      // 1. Corpo em Crescente da Lâmina (Design Nítido e Clássico de Hollow Knight)
+      const bladeGrad = ctx.createLinearGradient(-10, -40, 38, 40);
+      bladeGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
+      bladeGrad.addColorStop(0.5, `rgba(241, 245, 249, ${alpha * 0.92})`);
+      bladeGrad.addColorStop(1, `rgba(186, 230, 253, ${alpha * 0.85})`);
+      
+      ctx.fillStyle = bladeGrad;
       ctx.beginPath();
-      ctx.arc(-10, 0, 44, -Math.PI * 0.45, Math.PI * 0.45, false);
+      ctx.arc(-8, 0, 45, -Math.PI * 0.44, Math.PI * 0.44, false);
+      ctx.arc(-18, 0, 36, Math.PI * 0.40, -Math.PI * 0.40, true);
+      ctx.closePath();
+      ctx.fill();
+
+      // Borda afiada luminosa
+      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
+      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
+      ctx.beginPath();
+      ctx.arc(-8, 0, 45, -Math.PI * 0.44, Math.PI * 0.44, false);
       ctx.stroke();
 
-      // Inner silver highlight
-      ctx.strokeStyle = `rgba(203, 213, 225, ${alpha})`;
-      ctx.lineWidth = 5;
+      // Linhas de velocidade aerodinâmicas (Speed Streaks)
+      ctx.strokeStyle = `rgba(224, 242, 254, ${alpha * 0.75})`;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(-10, 0, 48, -Math.PI * 0.35, Math.PI * 0.35, false);
+      ctx.arc(-8, 0, 49, -Math.PI * 0.36, Math.PI * 0.36, false);
       ctx.stroke();
 
-      // Spark tip
+      // Faísca cintilante na ponta do golpe
       ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
       ctx.beginPath();
-      ctx.arc(34, 0, 8 * (1 - progress), 0, Math.PI * 2);
+      ctx.arc(36, 0, 6 * (1 - progress), 0, Math.PI * 2);
       ctx.fill();
 
     } else if (this.type === 'nail_slash_2') {
+      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
       ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing * this.scale, this.scale);
+      ctx.scale(this.facing * visualScale, visualScale);
       
-      if (this.scale >= 1.4) {
-        ctx.strokeStyle = `rgba(147, 197, 253, ${alpha * 0.8})`;
-        ctx.lineWidth = 24 * (1 - progress * 0.4);
+      if (this.scale >= 1.25) {
+        ctx.strokeStyle = `rgba(147, 197, 253, ${alpha * 0.7})`;
+        ctx.lineWidth = 15 * (1 - progress * 0.35);
         ctx.shadowColor = '#93c5fd';
-        ctx.shadowBlur = 20;
+        ctx.shadowBlur = 14;
         ctx.beginPath();
-        ctx.arc(-8, 8, 54, Math.PI * 0.38, -Math.PI * 0.58, true);
+        ctx.arc(-6, 6, 52, Math.PI * 0.36, -Math.PI * 0.56, true);
         ctx.stroke();
         ctx.shadowBlur = 0;
       }
 
-      // Upward-sweeping return backhand crescent
+      // Corte Ascendente em Crescente Invertido (Backhand Arc)
+      const slash2Grad = ctx.createLinearGradient(-10, 30, 35, -35);
+      slash2Grad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
+      slash2Grad.addColorStop(0.5, `rgba(224, 242, 254, ${alpha * 0.92})`);
+      slash2Grad.addColorStop(1, `rgba(56, 189, 248, ${alpha * 0.85})`);
+
+      ctx.fillStyle = slash2Grad;
+      ctx.beginPath();
+      ctx.arc(-6, 6, 46, Math.PI * 0.34, -Math.PI * 0.54, true);
+      ctx.arc(-16, 6, 36, -Math.PI * 0.50, Math.PI * 0.30, false);
+      ctx.closePath();
+      ctx.fill();
+
+      // Borda branca pura
       ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
-      ctx.lineWidth = 15 * (1 - progress * 0.5);
+      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
       ctx.beginPath();
-      ctx.arc(-8, 8, 46, Math.PI * 0.35, -Math.PI * 0.55, true);
+      ctx.arc(-6, 6, 46, Math.PI * 0.34, -Math.PI * 0.54, true);
       ctx.stroke();
 
-      // Cyan-blue ethereal edge
-      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha * 0.9})`;
-      ctx.lineWidth = 6;
+      // Linha de rastro etéreo azul
+      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha * 0.8})`;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(-8, 8, 50, Math.PI * 0.3, -Math.PI * 0.5, true);
+      ctx.arc(-6, 6, 50, Math.PI * 0.28, -Math.PI * 0.48, true);
       ctx.stroke();
 
-      // Trailing spark
+      // Faísca ascendente
       ctx.fillStyle = `rgba(224, 242, 254, ${alpha})`;
       ctx.beginPath();
-      ctx.arc(30, -26, 7 * (1 - progress), 0, Math.PI * 2);
+      ctx.arc(28, -25, 6 * (1 - progress), 0, Math.PI * 2);
       ctx.fill();
 
     } else if (this.type === 'nail_finisher') {
+      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
       ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing * this.scale, this.scale);
+      ctx.scale(this.facing * visualScale, visualScale);
       
-      // Heavy wide cleaving arc with double ribbon
+      // Golpe Finalizador Pesado - Crescente Dourado Radiante
+      const finGrad = ctx.createLinearGradient(-15, -35, 45, 35);
+      finGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+      finGrad.addColorStop(0.4, `rgba(254, 240, 138, ${alpha * 0.95})`);
+      finGrad.addColorStop(1, `rgba(245, 158, 11, ${alpha * 0.85})`);
+
+      ctx.fillStyle = finGrad;
+      ctx.beginPath();
+      ctx.arc(-10, 0, 55, -Math.PI * 0.50, Math.PI * 0.50, false);
+      ctx.arc(-22, 0, 42, Math.PI * 0.46, -Math.PI * 0.46, true);
+      ctx.closePath();
+      ctx.fill();
+
+      // Borda dourada com brilho divino
       ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
-      ctx.lineWidth = 18 * (1 - progress * 0.4);
-      ctx.beginPath();
-      ctx.arc(-14, 0, 56, -Math.PI * 0.52, Math.PI * 0.52, false);
-      ctx.stroke();
-
-      // Radiant golden glow boundary
-      ctx.strokeStyle = `rgba(254, 240, 138, ${alpha * 0.95})`;
-      ctx.lineWidth = 7;
+      ctx.lineWidth = 4 * (1 - progress * 0.35);
       ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 18;
+      ctx.shadowBlur = 16;
       ctx.beginPath();
-      ctx.arc(-14, 0, 62, -Math.PI * 0.45, Math.PI * 0.45, false);
+      ctx.arc(-10, 0, 55, -Math.PI * 0.50, Math.PI * 0.50, false);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // Arco de velocidade radiante
+      ctx.strokeStyle = `rgba(253, 224, 71, ${alpha * 0.85})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(-10, 0, 60, -Math.PI * 0.42, Math.PI * 0.42, false);
       ctx.stroke();
 
-      // Crackling spark burst at apex
+      // Explosão de faísca no impacto do corte pesado
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.arc(42, 0, 11 * (1 - progress), 0, Math.PI * 2);
+      ctx.arc(44, 0, 9 * (1 - progress), 0, Math.PI * 2);
       ctx.fill();
 
     } else if (this.type === 'nail_up') {
+      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
       ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.scale, this.scale);
+      ctx.scale(visualScale, visualScale);
       
-      if (this.scale >= 1.4) {
-        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.75})`;
-        ctx.lineWidth = 22 * (1 - progress * 0.4);
+      if (this.scale >= 1.25) {
+        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.65})`;
+        ctx.lineWidth = 14 * (1 - progress * 0.35);
         ctx.shadowColor = '#60a5fa';
-        ctx.shadowBlur = 18;
+        ctx.shadowBlur = 12;
         ctx.beginPath();
-        ctx.arc(0, 10, 56, -Math.PI * 0.98, -Math.PI * 0.02, false);
+        ctx.arc(0, 8, 54, -Math.PI * 0.96, -Math.PI * 0.04, false);
         ctx.stroke();
         ctx.shadowBlur = 0;
       }
 
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
-      ctx.lineWidth = 14 * (1 - progress * 0.5);
+      // Corte para Cima em Crescente Celeste
+      const upGrad = ctx.createLinearGradient(-35, 10, 35, -45);
+      upGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
+      upGrad.addColorStop(0.5, `rgba(241, 245, 249, ${alpha * 0.92})`);
+      upGrad.addColorStop(1, `rgba(186, 230, 253, ${alpha * 0.85})`);
+
+      ctx.fillStyle = upGrad;
       ctx.beginPath();
-      ctx.arc(0, 10, 48, -Math.PI * 0.95, -Math.PI * 0.05, false);
+      ctx.arc(0, 8, 48, -Math.PI * 0.94, -Math.PI * 0.06, false);
+      ctx.arc(0, 18, 38, -Math.PI * 0.10, -Math.PI * 0.90, true);
+      ctx.closePath();
+      ctx.fill();
+
+      // Borda do topo
+      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
+      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
+      ctx.beginPath();
+      ctx.arc(0, 8, 48, -Math.PI * 0.94, -Math.PI * 0.06, false);
       ctx.stroke();
 
-      ctx.strokeStyle = `rgba(203, 213, 225, ${alpha})`;
-      ctx.lineWidth = 5;
+      // Rastro de velocidade superior
+      ctx.strokeStyle = `rgba(203, 213, 225, ${alpha * 0.8})`;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(0, 10, 52, -Math.PI * 0.85, -Math.PI * 0.15, false);
+      ctx.arc(0, 8, 52, -Math.PI * 0.84, -Math.PI * 0.16, false);
       ctx.stroke();
 
-      // Sharp upward burst spark at zenith
+      // Faísca ascendente no ápice
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.arc(0, -38, 7 * (1 - progress), 0, Math.PI * 2);
+      ctx.arc(0, -38, 6 * (1 - progress), 0, Math.PI * 2);
       ctx.fill();
 
     } else if (this.type === 'nail_down') {
+      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
       ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.scale, this.scale);
+      ctx.scale(visualScale, visualScale);
       
-      if (this.scale >= 1.4) {
-        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.75})`;
-        ctx.lineWidth = 22 * (1 - progress * 0.4);
+      if (this.scale >= 1.25) {
+        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.65})`;
+        ctx.lineWidth = 14 * (1 - progress * 0.35);
         ctx.shadowColor = '#60a5fa';
-        ctx.shadowBlur = 18;
+        ctx.shadowBlur = 12;
         ctx.beginPath();
-        ctx.arc(0, -10, 54, Math.PI * 0.02, Math.PI * 0.98, false);
+        ctx.arc(0, -8, 52, Math.PI * 0.04, Math.PI * 0.96, false);
         ctx.stroke();
         ctx.shadowBlur = 0;
       }
 
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
-      ctx.lineWidth = 14 * (1 - progress * 0.5);
+      // Corte para Baixo (Pogo Strike) em Crescente Descendente
+      const downGrad = ctx.createLinearGradient(-35, -10, 35, 45);
+      downGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
+      downGrad.addColorStop(0.5, `rgba(241, 245, 249, ${alpha * 0.92})`);
+      downGrad.addColorStop(1, `rgba(186, 230, 253, ${alpha * 0.85})`);
+
+      ctx.fillStyle = downGrad;
       ctx.beginPath();
-      ctx.arc(0, -10, 46, Math.PI * 0.05, Math.PI * 0.95, false);
+      ctx.arc(0, -8, 46, Math.PI * 0.06, Math.PI * 0.94, false);
+      ctx.arc(0, -18, 36, Math.PI * 0.90, Math.PI * 0.10, true);
+      ctx.closePath();
+      ctx.fill();
+
+      // Borda inferior
+      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
+      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
+      ctx.beginPath();
+      ctx.arc(0, -8, 46, Math.PI * 0.06, Math.PI * 0.94, false);
       ctx.stroke();
 
-      ctx.strokeStyle = `rgba(203, 213, 225, ${alpha})`;
-      ctx.lineWidth = 5;
+      // Rastro de velocidade do pogo
+      ctx.strokeStyle = `rgba(203, 213, 225, ${alpha * 0.8})`;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(0, -10, 50, Math.PI * 0.15, Math.PI * 0.85, false);
+      ctx.arc(0, -8, 50, Math.PI * 0.16, Math.PI * 0.84, false);
       ctx.stroke();
 
     } else if (this.type === 'grubberfly_beam') {
@@ -844,6 +922,9 @@ export class Player {
       this.invulnTimer = 0; // Clear i-frames so abyss pit damage always inflicts 2 masks
     }
     DamageSystem.applyDamageToPlayer(this, 2, 'Abyss Void Pit', 0, -200, mods, engine);
+    if ((window as any).Achievements) {
+      (window as any).Achievements.onWitnessGlitch();
+    }
     this.x = this.lastSafeX;
     this.y = this.lastSafeY - 10;
     this.vx = 0;
@@ -977,6 +1058,9 @@ export class Player {
       const bossHitbox = engine.boss.getHitbox();
       if (bossHitbox && rectIntersect(shieldRect, bossHitbox) && engine.boss.invulnTimer <= 0) {
         engine.boss.takeDamage(12);
+        if ((window as any).Achievements) {
+          (window as any).Achievements.onPetHitBoss();
+        }
         AudioManager.playNailHit();
         engine.spawnParticles(shieldX + 15, shieldY + 15, 15, '#f472b6', 'feather');
       }
@@ -1024,6 +1108,9 @@ export class Player {
           const bossHitbox = engine.boss.getHitbox();
           if (bossHitbox && rectIntersect(sRect, bossHitbox) && engine.boss.invulnTimer <= 0) {
             engine.boss.takeDamage(6);
+            if ((window as any).Achievements) {
+              (window as any).Achievements.onPetHitBoss();
+            }
             this.soul = Math.min(MAX_SOUL, this.soul + 3);
             AudioManager.playNailHit();
           }
@@ -1133,6 +1220,9 @@ export class Player {
 
         const requiredTime = FOCUS_TIME * mods.healSpeedMultiplier;
         if (this.focusTimer >= requiredTime) {
+          if ((window as any).Achievements) {
+            (window as any).Achievements.onHeal();
+          }
           this.health = Math.min(this.maxHealth, this.health + mods.healMasksPerFocus);
           this.soul -= SOUL_COST;
           this.focusTimer = 0;
@@ -1181,7 +1271,8 @@ export class Player {
             this.isGrounded = false;
             this.squashX = 0.82;
             this.squashY = 1.26;
-            AudioManager.playNailSlash();
+            AudioManager.playJump();
+            engine.spawnParticles(this.x + this.w/2, this.y + this.h, 4, '#cbd5e1', 'circle');
           } else if (this.hasDoubleJump) {
             this.vy = DOUBLE_JUMP_VELOCITY;
             this.hasDoubleJump = false;
@@ -1189,7 +1280,7 @@ export class Player {
             this.squashX = 0.78;
             this.squashY = 1.30;
             AudioManager.playDoubleJump();
-            engine.spawnParticles(this.x + this.w/2, this.y + this.h, 20, '#ffffff', 'feather');
+            engine.spawnParticles(this.x + this.w/2, this.y + this.h, 16, '#ffffff', 'feather');
           }
         }
         
@@ -1232,6 +1323,7 @@ export class Player {
         const isDiveInput = input.getDescendingDark() || (input.getDown() && input.getSpell());
 
         if (hasDive && isDiveInput && this.soul >= spellCost) {
+          if ((window as any).Achievements) (window as any).Achievements.onSpellUsed('dive');
           this.soul -= spellCost;
           this.diveType = hasDD ? 'descending_dark' : 'desolate_dive';
           this.state = hasDD ? PlayerState.DESCENDING_DARK : PlayerState.DIVING;
@@ -1255,14 +1347,17 @@ export class Player {
           if (isAttackRequested && this.attackCooldown <= 0) {
             this.attackCooldown = atkCd;
             this.attackAnimTimer = ATTACK_DURATION + 0.05;
+            if ((window as any).Achievements) {
+              (window as any).Achievements.onNailUsed();
+            }
             AudioManager.playNailSlash();
 
-            let hx = this.x;
-            let hy = this.y;
             let rScale = mods.nailRangeMultiplier;
-            let hw = 95 * rScale;
-            let hh = 85 * rScale;
+            let hw = 135 * rScale;
+            let hh = 115 * rScale;
             let type = 'nail_side';
+            let hx = this.x;
+            let hy = this.y - 25;
             
             let baseDamage = 16;
             let mult = mods.nailDamageMultiplier;
@@ -1285,18 +1380,18 @@ export class Player {
             if (input.getUp()) {
               type = 'nail_up';
               this.attackType = 'nail_up';
-              hw = 110 * rScale;
-              hh = 120 * rScale;
-              hx -= 35 * rScale;
-              hy -= 100 * rScale;
+              hw = 140 * rScale;
+              hh = 150 * rScale;
+              hx = this.x + this.w / 2 - hw / 2;
+              hy = this.y - hh + 15;
               this.comboStep = 0;
             } else if (input.getDown() && !this.isGrounded) {
               type = 'nail_down';
               this.attackType = 'nail_down';
-              hw = 100 * rScale;
-              hh = 95 * rScale;
-              hx -= 35 * rScale;
-              hy += 35;
+              hw = 130 * rScale;
+              hh = 125 * rScale;
+              hx = this.x + this.w / 2 - hw / 2;
+              hy = this.y + this.h - 15;
               this.comboStep = 0;
             } else {
               // 3-Hit Dynamic Combo String
@@ -1330,9 +1425,12 @@ export class Player {
                 this.vx = this.facing * 140;
               }
 
-              if (this.facing === 1) hx += 25;
-              else hx -= hw;
-              hy -= 20;
+              if (this.facing === 1) {
+                hx = this.x + 5;
+              } else {
+                hx = this.x + this.w - 5 - hw;
+              }
+              hy = this.y - 25;
             }
 
             let dmg = Math.round(baseDamage * mult);
@@ -1377,6 +1475,9 @@ export class Player {
                 this.attackAnimTimer = 0.32;
                 this.attackType = 'dream_nail';
                 AudioManager.playDreamNailSlash();
+                if ((window as any).Achievements) {
+                  (window as any).Achievements.onNailUsed();
+                }
 
                 const rScale = mods.nailRangeMultiplier * (mods.hasDreamWielder ? 1.4 : 1.2);
                 const dw = 145 * rScale;
@@ -1406,6 +1507,7 @@ export class Player {
             let sSizeMult = mods.spellSizeMultiplier;
 
             if (input.getUp()) {
+              if ((window as any).Achievements) (window as any).Achievements.onSpellUsed('scream');
               AudioManager.playSpellShriek();
               engine.screenShake = 0.25;
               let shriekDmg = Math.round(32 * sDmgMult);
@@ -1418,6 +1520,7 @@ export class Player {
               ));
               engine.spawnParticles(this.x + this.w/2, this.y - 40, 25, '#c084fc', 'circle');
             } else {
+              if ((window as any).Achievements) (window as any).Achievements.onSpellUsed('fireball');
               AudioManager.playSpellSoul();
               let soulDmg = Math.round(42 * sDmgMult);
 
@@ -1501,9 +1604,11 @@ export class Player {
     if (!landed) {
       this.isGrounded = false;
     } else if (!wasGrounded) {
-      // Impact landing squash
+      // Impact landing squash e faíscas suaves de poeira do impacto
       this.squashX = 1.25;
       this.squashY = 0.75;
+      AudioManager.playLanding();
+      engine.spawnParticles(this.x + this.w / 2, this.y + this.h, 4, '#cbd5e1', 'circle');
     }
     
     // Bounds clamping & Wall Resolution
@@ -1522,6 +1627,12 @@ export class Player {
     const voidY = engine.arena.getVoidPitY();
     if (this.y > voidY) {
       this.respawnAtSafePoint(mods, engine);
+    }
+
+    if (this.y < -150 || this.x < -100 || this.x > GAME_WIDTH + 100) {
+      if ((window as any).Achievements) {
+        (window as any).Achievements.onWitnessGlitch();
+      }
     }
 
     // ----------------------------------------------------
@@ -1823,9 +1934,43 @@ export class Player {
       return;
     }
 
+    // Air Kinematics (Pulo, Queda & Asas do Monarca)
+    const isAirborne = !this.isGrounded;
+    const isAscending = isAirborne && this.vy < 0;
+    const isDescending = isAirborne && this.vy > 0;
+
+    // Asas do Monarca (Ethereal Monarch Wings no Pulo Duplo)
+    if (this.doubleJumpAnimTimer > 0) {
+      ctx.save();
+      const wingAlpha = Math.min(1, this.doubleJumpAnimTimer / 0.25);
+      const wingFlap = Math.sin(this.doubleJumpAnimTimer * 26) * 7;
+      ctx.globalAlpha = wingAlpha * 0.85;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 14;
+      // Asa esquerda etérea
+      ctx.beginPath();
+      ctx.moveTo(-6, -6);
+      ctx.quadraticCurveTo(-26, -26 + wingFlap, -36, -8 + wingFlap);
+      ctx.quadraticCurveTo(-24, 6, -6, 2);
+      ctx.fill();
+      // Asa direita etérea
+      ctx.beginPath();
+      ctx.moveTo(6, -6);
+      ctx.quadraticCurveTo(26, -26 + wingFlap, 36, -8 + wingFlap);
+      ctx.quadraticCurveTo(24, 6, 6, 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // Cloak with aerodynamic fluttering and gradient depth
     const runFlutter = this.vx !== 0 ? Math.sin(Date.now() / 50) * 5 : Math.sin(Date.now() / 220) * 2;
-    const fallBillow = Math.min(16, Math.max(-8, -this.vy * 0.012));
+    let fallBillow = 0;
+    if (isAscending) {
+      fallBillow = -8; // Cloak wraps snugly around body during ascent
+    } else if (isDescending) {
+      fallBillow = Math.min(18, this.vy * 0.02) + Math.sin(Date.now() / 40) * 3; // Flaps upwards in updraft
+    }
     const cloakBack = -20 + (this.vx * -0.015) + runFlutter - fallBillow;
 
     const cloakGrad = ctx.createLinearGradient(0, -10, cloakBack, 24);
@@ -1883,23 +2028,27 @@ export class Player {
       const attackProgress = Math.max(0, Math.min(1, 1 - (this.attackAnimTimer / 0.25)));
       const swingCurve = Math.sin(attackProgress * Math.PI);
       if (this.attackType === 'nail_finisher') {
-        attackOffsetX = swingCurve * 12;
-        attackOffsetY = swingCurve * 2;
-        attackTilt = swingCurve * 0.26;
+        attackOffsetX = swingCurve * 20;
+        attackOffsetY = swingCurve * 3;
+        attackTilt = swingCurve * 0.36;
       } else if (this.attackType === 'nail_slash_2') {
-        attackOffsetX = swingCurve * 7;
-        attackOffsetY = -swingCurve * 4;
-        attackTilt = -swingCurve * 0.18;
+        attackOffsetX = swingCurve * 14;
+        attackOffsetY = -swingCurve * 6;
+        attackTilt = -swingCurve * 0.24;
       } else if (this.attackType === 'nail_up') {
-        attackOffsetY = -swingCurve * 8;
-        attackTilt = -swingCurve * 0.12;
+        attackOffsetY = -swingCurve * 14;
+        attackTilt = -swingCurve * 0.32;
       } else if (this.attackType === 'nail_down') {
-        attackOffsetY = swingCurve * 8;
-      } else {
-        // nail_side
-        attackOffsetX = swingCurve * 8;
+        attackOffsetY = swingCurve * 10;
         attackTilt = swingCurve * 0.18;
+      } else {
+        // nail_side: impulso frontal expressivo e postura agressiva
+        attackOffsetX = swingCurve * 16;
+        attackOffsetY = swingCurve * 2;
+        attackTilt = swingCurve * 0.28;
       }
+    } else if (isAirborne) {
+      attackTilt = isAscending ? -0.10 : 0.08;
     }
 
     // Impact recoil vibration when hitting enemy
@@ -1912,12 +2061,22 @@ export class Player {
     ctx.translate(attackOffsetX, -bodyBob + attackOffsetY);
     ctx.rotate(bodyTilt + attackTilt);
 
-    // Legs
+    // Legs (Tucked up when airborne like Hollow Knight!)
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    const legWalk = isMoving ? Math.sin(Date.now() / 60) * 5 : 0;
-    ctx.roundRect(-6 + legWalk, 12, 4, 10, 2);
-    ctx.roundRect(2 - legWalk, 14, 4, 9, 2);
+    if (isAirborne) {
+      if (isAscending) {
+        ctx.roundRect(-5, 6, 4, 6, 2);
+        ctx.roundRect(1, 6, 4, 5, 2);
+      } else {
+        ctx.roundRect(-6, 10, 4, 9, 2);
+        ctx.roundRect(2, 11, 4, 9, 2);
+      }
+    } else {
+      const legWalk = isMoving ? Math.sin(Date.now() / 60) * 5 : 0;
+      ctx.roundRect(-6 + legWalk, 12, 4, 10, 2);
+      ctx.roundRect(2 - legWalk, 14, 4, 9, 2);
+    }
     ctx.fill();
 
     // Mask / Head with ivory gradient and clean horn curves
@@ -2034,7 +2193,7 @@ export class Player {
       const totalDur = this.attackType === 'dream_nail' ? 0.32 : ATTACK_DURATION;
       const progress = Math.max(0, Math.min(1, 1 - (this.attackAnimTimer / totalDur)));
       const swingPulse = Math.sin(progress * Math.PI);
-      const rBonus = (mods.nailRangeMultiplier - 1.0) * 16;
+      const rBonus = (mods.nailRangeMultiplier - 1.0) * 8;
 
       ctx.save();
       if (this.attackType === 'nail_up') {
@@ -2502,6 +2661,8 @@ export class GameEngine {
   spectralCursorAngle: number = 0;
   spectralCursorFlash: number = 0;
   cloneTimer: number = 0;
+  private recorder: VideoRecorder | null = null;
+  private isRecording: boolean = false;
   
   private lastStateBroadcastTime = 0;
   private lastBroadcastHealth = -1;
@@ -2509,6 +2670,9 @@ export class GameEngine {
   private lastBroadcastPhase = '';
 
   constructor(public canvas: HTMLCanvasElement, public onStateChange: (s: GameState) => void) {
+    if ((window as any).Achievements) {
+      (window as any).Achievements.onFightStart();
+    }
     const activeBossId = BossManager.getActiveBossId();
     if (activeBossId === 'aura_eterna') {
       this.boss = new AuraEternaAI();
@@ -2625,7 +2789,13 @@ export class GameEngine {
       if (this.player.isDashing) actionState = 'dash';
       else if (this.player.attackAnimTimer > 0) actionState = 'slash';
       else if (Math.abs(this.player.vx) > 100) actionState = 'move';
-      PantheonManager.recordFrame(this.player.x, this.player.y, bossHpPct, actionState);
+      
+      const bossX = (this.boss as any).x || GAME_WIDTH / 2;
+      const bossY = (this.boss as any).y || GAME_HEIGHT / 2;
+      const bossState = (this.boss as any).currentAttack || 'IDLE';
+      const knightDir = this.player.facing;
+
+      PantheonManager.recordFrame(this.player.x, this.player.y, bossHpPct, actionState, bossX, bossY, bossState, knightDir);
     }
 
     const isPlayerDead = this.player.health <= 0 && this.player.lifeblood <= 0;
@@ -2682,11 +2852,21 @@ export class GameEngine {
       this.cameraY += (0 - this.cameraY) * Math.min(1, dt * 5);
     }
 
-    // 5. Update Particles
+    // 5. Update Particles & Smart Entity Culling
+    const camTop = this.cameraY - 120;
+    const camBottom = this.cameraY + GAME_HEIGHT + 120;
     for (let i = this.particles.length - 1; i >= 0; i--) {
       let p = this.particles[i];
       p.update(dt);
-      if (p.life <= 0) this.particles.splice(i, 1);
+      if (p.life <= 0 || p.x < -100 || p.x > GAME_WIDTH + 100 || p.y < camTop - 250 || p.y > camBottom + 250) {
+        this.particles.splice(i, 1);
+      }
+    }
+
+    // Smart Particle Pool Limit: mantém 60fps constantes sem travamentos de Garbage Collection
+    const maxParticles = isMaxOpt ? 45 : (settings?.particlesQuality === 'low' ? 35 : (settings?.particlesQuality === 'medium' ? 65 : 85));
+    if (this.particles.length > maxParticles) {
+      this.particles.splice(0, this.particles.length - maxParticles);
     }
 
     // 6. Player Hitbox Collisions with Boss and Projectiles
@@ -2988,12 +3168,24 @@ export class GameEngine {
         const canHit = isSpellShriek ? (hb.hitCount < 3 && (hb.timer - hb.lastHitTime >= 0.1)) : !hb.hasHitBoss;
 
         if (canHit) {
-          const isNail = !hb.type.startsWith('spell') && !hb.type.startsWith('cursor_');
+          const isMinion = hb.type.startsWith('minion_');
+          const isSpell = hb.type.startsWith('spell');
+          const isNail = !isSpell && !isMinion && !hb.type.startsWith('cursor_');
 
-          const sourceName = isNail ? 'Player Nail' : `Player Spell (${hb.type})`;
+          const sourceName = isMinion ? 'Companheiro (Pet)' : (isNail ? 'Player Nail' : `Player Spell (${hb.type})`);
           DamageSystem.applyDamageToBoss(this.boss, hb.damage, sourceName, isNail, this);
           AudioManager.playNailHit();
-          this.spawnParticles(this.boss.x, this.boss.y, 25, '#ffffff', 'feather');
+          this.spawnParticles(this.boss.x, this.boss.y, 25, isMinion ? '#f43f5e' : '#ffffff', 'feather');
+          
+          if ((window as any).Achievements) {
+            if (isMinion) {
+              (window as any).Achievements.onPetHitBoss();
+            } else if (isSpell) {
+              (window as any).Achievements.onSpellHitBoss();
+            } else if (isNail) {
+              (window as any).Achievements.onNailHitBoss();
+            }
+          }
           
           if (isNail) {
              if (this.boss instanceof AbsoluteKnightAI) {
@@ -3495,9 +3687,18 @@ export class GameEngine {
 
   applyResolutionSettings() {
     const settings = SettingsManager.load().videoGraphics;
-    const scale = Math.max(0.4, Math.min(2.5, settings?.resolutionScale ?? 1.0));
-    const targetW = Math.round(GAME_WIDTH * scale);
-    const targetH = Math.round(GAME_HEIGHT * scale);
+    let targetW = 1600;
+    let targetH = 900;
+
+    if (settings?.customWidth && settings?.customHeight && settings.customWidth > 0 && settings.customHeight > 0) {
+      targetW = Math.round(settings.customWidth);
+      targetH = Math.round(settings.customHeight);
+    } else {
+      const scale = Math.max(0.4, Math.min(2.5, settings?.resolutionScale ?? 1.0));
+      targetW = Math.round(GAME_WIDTH * scale);
+      targetH = Math.round(GAME_HEIGHT * scale);
+    }
+
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
@@ -3550,30 +3751,46 @@ export class GameEngine {
 
     const time = Date.now() / 1000;
 
-    // Boss-specific minimalist & atmospheric background handling
-    if (this.arena instanceof AbsoluteKnightArena || this.arena instanceof AuraEternaArena || this.arena instanceof MoonLordArena) {
-      // These boss arenas render their own dedicated minimalist, boss-matched atmospheric backgrounds & platforms
-      this.arena.draw(ctx, this.cameraY);
-    } else {
-      // Radiance / Celestial Dream Realm background
-      if (simpleBg) {
-        // Minimalist Clean Slate Amber-Twilight Gradient
-        const simpleGrad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-        simpleGrad.addColorStop(0, '#1c1305');
-        simpleGrad.addColorStop(0.5, '#0d0903');
-        simpleGrad.addColorStop(1, '#020204');
-        ctx.fillStyle = simpleGrad;
-        ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+    // Custom background selection override
+    const hasCustomBg = drawSelectedBackground(ctx, settings, this.cameraY, time);
 
-        // Distant subtle dream monoliths at low opacity
-        ctx.fillStyle = '#fef08a';
-        ctx.globalAlpha = 0.04;
-        for (let i = 0; i < 6; i++) {
-          let px = ((i * 360) + (time * -6)) % (GAME_WIDTH + 720) - 360;
-          ctx.fillRect(px, -4000, 70, GAME_HEIGHT + 4000);
-        }
-        ctx.globalAlpha = 1.0;
+    if (hasCustomBg) {
+      // Background was drawn, now just render arena elements on top
+      this.arena.draw(ctx);
+    } else {
+      // Boss-specific minimalist & atmospheric background handling
+      if (this.arena instanceof AbsoluteKnightArena || this.arena instanceof AuraEternaArena || this.arena instanceof MoonLordArena) {
+        // These boss arenas render their own dedicated minimalist, boss-matched atmospheric backgrounds & platforms
+        this.arena.draw(ctx, this.cameraY);
       } else {
+        // Radiance / Celestial Dream Realm background
+        if (simpleBg) {
+          // Fundo Celestial Dourado da Radiância Otimizado (Leve, fluido, sem lag e fiel ao reino dos sonhos)
+          const simpleGrad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
+          simpleGrad.addColorStop(0, '#fef9c3');
+          simpleGrad.addColorStop(0.25, '#fde047');
+          simpleGrad.addColorStop(0.55, '#f59e0b');
+          simpleGrad.addColorStop(0.85, '#92400e');
+          simpleGrad.addColorStop(1, '#1e1b4b');
+          ctx.fillStyle = simpleGrad;
+          ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+
+          // Divine Sunlight Halo Effect
+          const sunGrad = ctx.createRadialGradient(GAME_WIDTH / 2, 280 + this.cameraY * 0.4, 0, GAME_WIDTH / 2, 280 + this.cameraY * 0.4, 850);
+          sunGrad.addColorStop(0, 'rgba(254, 240, 138, 0.4)');
+          sunGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+          ctx.fillStyle = sunGrad;
+          ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+
+          // Distant subtle dream monoliths at low opacity
+          ctx.fillStyle = '#fef08a';
+          ctx.globalAlpha = 0.08;
+          for (let i = 0; i < 6; i++) {
+            let px = ((i * 360) + (time * -6)) % (GAME_WIDTH + 720) - 360;
+            ctx.fillRect(px, -4000, 75, GAME_HEIGHT + 4000);
+          }
+          ctx.globalAlpha = 1.0;
+        } else {
         // Sky / Abyss Background Gradient
         const skyGrad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
         skyGrad.addColorStop(0, '#fef08a');
@@ -3627,6 +3844,7 @@ export class GameEngine {
       // Render Arena (Platforms, Spikes, Floor)
       this.arena.draw(ctx);
     }
+  }
 
     // Dynamic Player Light Aura
     if (!isMaxOpt) {
@@ -3645,14 +3863,26 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Render Particles
-    this.particles.forEach(p => p.draw(ctx));
+    // Render Particles (Frustum Culled - zero sobrecarga para partículas fora da visão)
+    const viewMinY = this.cameraY - 60;
+    const viewMaxY = this.cameraY + GAME_HEIGHT + 60;
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      if (p.x >= -30 && p.x <= GAME_WIDTH + 30 && p.y >= viewMinY && p.y <= viewMaxY) {
+        p.draw(ctx);
+      }
+    }
 
     // Render Boss and Projectiles
     this.boss.draw(ctx);
 
-    // Render Player Hitboxes & Player
-    this.playerHitboxes.forEach(hb => hb.draw(ctx));
+    // Render Player Hitboxes & Player (Frustum Culled)
+    for (let i = 0; i < this.playerHitboxes.length; i++) {
+      const hb = this.playerHitboxes[i];
+      if (hb.active && hb.x + hb.w >= -40 && hb.x <= GAME_WIDTH + 40 && hb.y + hb.h >= viewMinY && hb.y <= viewMaxY) {
+        hb.draw(ctx);
+      }
+    }
 
     // Render Shadow Clone if active
     if (this.isCursorCombatActive && this.cloneTimer > 0) {
@@ -4045,9 +4275,213 @@ export class GameEngine {
     ctx.restore(); // Restore screenshake
   }
 
-  loop = (time: number) => {
+  drawHUD(ctx: CanvasRenderingContext2D) {
+    ctx.save();
+    // Reset any transform for HUD
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const scaleX = this.canvas.width / GAME_WIDTH;
+    const scaleY = this.canvas.height / GAME_HEIGHT;
+    ctx.scale(scaleX, scaleY);
+
+    const soulPercent = Math.min(100, Math.max(0, (this.player.soul / MAX_SOUL) * 100));
+    const isSoulFull = this.player.soul >= MAX_SOUL;
+
+    // 1. Soul Vessel
+    const vx = 65, vy = 65, vr = 42;
+    
+    // Radiant Glow if full
+    if (isSoulFull) {
+      const pulse = Math.sin(Date.now() / 250) * 6;
+      const grad = ctx.createRadialGradient(vx, vy, vr - 5, vx, vy, vr + 12 + pulse);
+      grad.addColorStop(0, 'rgba(224, 242, 254, 0.4)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(vx, vy, vr + 12 + pulse, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Outer Frame (Deep dark steel)
+    ctx.fillStyle = '#05070d';
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 4;
+    ctx.shadowColor = '#000000';
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.arc(vx, vy, vr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Decorative Notches
+    ctx.fillStyle = '#94a3b8';
+    for(let i=0; i<4; i++) {
+      const ang = i * Math.PI / 2;
+      ctx.beginPath();
+      ctx.arc(vx + Math.cos(ang)*vr, vy + Math.sin(ang)*vr, 2, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // Inner Well
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(vx, vy, vr * 0.82, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = '#090d16';
+    ctx.fill();
+
+    // Soul Fill (Liquid white/cyan)
+    if (soulPercent > 0) {
+      const fillHeight = (soulPercent / 100) * (vr * 1.64);
+      const grad = ctx.createLinearGradient(0, vy + vr * 0.82 - fillHeight, 0, vy + vr * 0.82);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(1, '#e0f2fe');
+      ctx.fillStyle = grad;
+      ctx.shadowColor = '#ffffff';
+      ctx.shadowBlur = 15;
+      ctx.fillRect(vx - vr, vy + vr * 0.82 - fillHeight, vr * 2, fillHeight);
+      
+      // Reflection highlight
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.beginPath();
+      ctx.ellipse(vx - 10, vy - 10, 8, 15, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 2. Health Masks
+    const mx = 135, my = 50;
+    for (let i = 0; i < this.player.maxHealth; i++) {
+      const isFull = i < this.player.health;
+      this.drawMask(ctx, mx + i * 38, my, isFull, false);
+    }
+    // Lifeblood
+    if (this.player.lifeblood > 0) {
+      for (let i = 0; i < this.player.lifeblood; i++) {
+        this.drawMask(ctx, mx + (this.player.maxHealth + i) * 38, my, true, true);
+      }
+    }
+
+    // 3. Boss Health Bar (Bottom Center)
+    if (this.boss && !this.boss.isDefeated) {
+      const bw = 700, bh = 14;
+      const bx = GAME_WIDTH / 2 - bw / 2, by = GAME_HEIGHT - 65;
+      const hpRatio = Math.max(0, this.boss.health / this.boss.maxHealth);
+
+      // Frame
+      ctx.fillStyle = '#030712';
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      // Fill (Amber to Gold)
+      if (hpRatio > 0) {
+        const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+        grad.addColorStop(0, '#ea580c'); // Orange
+        grad.addColorStop(0.5, '#f59e0b'); // Amber
+        grad.addColorStop(1, '#fef3c7'); // Light Gold
+        ctx.fillStyle = grad;
+        ctx.shadowColor = '#facc15';
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.roundRect(bx + 2, by + 2, (bw - 4) * hpRatio, bh - 4, 5);
+        ctx.fill();
+      }
+      
+      // Boss Name
+      ctx.fillStyle = '#fde047';
+      ctx.font = 'bold 16px serif';
+      ctx.textAlign = 'center';
+      ctx.letterSpacing = '2px';
+      ctx.shadowColor = '#000000';
+      ctx.shadowBlur = 4;
+      const bossName = BossManager.getBossMetadata(BossManager.getActiveBossId()).name.toUpperCase();
+      ctx.fillText(bossName, GAME_WIDTH / 2, by - 12);
+    }
+
+    ctx.restore();
+  }
+
+  private drawMask(ctx: CanvasRenderingContext2D, x: number, y: number, isFull: boolean, isLifeblood: boolean) {
+    ctx.save();
+    ctx.translate(x, y);
+    if (isFull) {
+      if (isLifeblood) {
+        ctx.fillStyle = '#0ea5e9'; // Lifeblood cyan
+        ctx.shadowColor = '#38bdf8';
+        ctx.shadowBlur = 12;
+      } else {
+        ctx.fillStyle = '#f8fafc'; // Ivory white
+        ctx.shadowColor = '#000000';
+        ctx.shadowBlur = 6;
+      }
+      
+      // Better mask shape (Hollow Knight inspired skull)
+      ctx.beginPath();
+      ctx.moveTo(0, -18);
+      ctx.bezierCurveTo(12, -18, 14, 8, 0, 18);
+      ctx.bezierCurveTo(-14, 8, -12, -18, 0, -18);
+      ctx.fill();
+
+      // Eyes
+      ctx.fillStyle = '#090d16';
+      ctx.beginPath();
+      ctx.ellipse(-4.5, 2, 2.5, 4.5, -0.15, 0, Math.PI * 2);
+      ctx.ellipse(4.5, 2, 2.5, 4.5, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Glint
+      if (!isLifeblood) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+        ctx.beginPath();
+        ctx.arc(-3, -8, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Broken mask socket
+      ctx.globalAlpha = 0.4;
+      ctx.strokeStyle = '#475569';
+      ctx.setLineDash([3, 2]);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -18);
+      ctx.bezierCurveTo(12, -18, 14, 8, 0, 18);
+      ctx.bezierCurveTo(-14, 8, -12, -18, 0, -18);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  startRecording() {
+    if (this.isRecording) return;
+    const audioStream = AudioManager.getAudioStream();
+    this.recorder = new VideoRecorder(this.canvas, audioStream);
+    this.recorder.start();
+    this.isRecording = true;
+    console.log("Recording started");
+  }
+
+  async stopRecording(): Promise<Blob | null> {
+    if (!this.isRecording || !this.recorder) return null;
+    const blob = await this.recorder.stop();
+    this.isRecording = false;
+    this.recorder = null;
+    return blob;
+  }
+
+  cancelRecording() {
+    if (this.recorder) {
+      this.recorder.cancel();
+    }
+    this.isRecording = false;
+    this.recorder = null;
+  }
+
+  loop(time: number) {
     if (!this.running) return;
-    this.rafId = requestAnimationFrame(this.loop);
+    this.rafId = requestAnimationFrame(this.loop.bind(this));
 
     const settings = SettingsManager.load().videoGraphics;
     const targetFps = settings?.targetFps ?? 60;
@@ -4065,6 +4499,7 @@ export class GameEngine {
     this.lastTime = time;
     if (dt > 0.1) dt = 0.1;
     
+    const ctx = this.canvas.getContext('2d')!;
     this.update(dt);
     this.draw();
     
@@ -4121,6 +4556,25 @@ export class GameEngine {
     }
     
     if (isPlayerDead || isVictory) {
+      if ((window as any).Achievements) {
+        if (isPlayerDead) {
+          (window as any).Achievements.onPlayerDeath();
+        }
+        if (isVictory) {
+          const isAtomic = !!(this.boss as any)?.isAtomicRadiance;
+          const equippedCharms = CharmManager.getState().equipped;
+          const charmCount = equippedCharms.length;
+          const hasCheats = !!this.isCursorCombatActive;
+          const hasPetsEquipped = ['grimmchild', 'weaversong', 'glowing_womb', 'dreamshield'].some(id => equippedCharms.includes(id));
+          (window as any).Achievements.onBossDefeated(BossManager.getActiveBossId(), {
+            isAtomic,
+            charmCount,
+            hasCheats,
+            hasPetsEquipped
+          });
+        }
+      }
+
       if (isPlayerDead) {
         this.stop();
       }
@@ -4129,9 +4583,12 @@ export class GameEngine {
 
   start() {
     if (this.running) return;
+    if ((window as any).Achievements) {
+      (window as any).Achievements.onFightStart(PantheonManager.isActive());
+    }
     this.running = true;
     this.lastTime = performance.now();
-    this.rafId = requestAnimationFrame(this.loop);
+    this.rafId = requestAnimationFrame(this.loop.bind(this));
   }
 
   stop() {

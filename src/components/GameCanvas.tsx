@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { GameEngine, GameState } from '../game/engine';
 import { GameUI } from './GameUI';
 import { ControlsMenu } from './ControlsMenu';
+import { GamepadMenu } from './GamepadMenu';
 import { SettingsMenu } from './SettingsMenu';
 import { CharmMenu } from './Charms/CharmMenu';
 import { AbilitiesMenu } from './AbilitiesMenu';
@@ -13,25 +14,29 @@ import { PantheonTransitionBanner } from './Pantheon/PantheonTransitionBanner';
 import { PantheonDefeatModal } from './Pantheon/PantheonDefeatModal';
 import { PantheonManager } from '../game/pantheon/PantheonManager';
 import { ReplayFrame } from '../game/pantheon/PantheonLeaderboard';
+import { VideoRecorder } from '../utils/videoRecorder';
 import { BossManager, BossMetadata } from '../game/boss/BossRegistry';
 import { motion, AnimatePresence } from 'motion/react';
 import { AudioManager } from '../audio/AudioManager';
-import { Sparkles, Sliders, Play, Zap, Maximize, Settings, Trophy } from 'lucide-react';
+import { downloadGamePackage } from '../utils/gameDownloader';
+import { Sparkles, Sliders, Play, Zap, Maximize, Settings, Trophy, Home, Keyboard, LogOut, Download } from 'lucide-react';
 import { SettingsManager } from '../game/settings';
 
 interface GameCanvasProps {
   onGameOver: () => void;
   onVictory: () => void;
+  onBackToMenu: () => void;
   key?: string;
 }
 
-export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
+export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showGamepadMenu, setShowGamepadMenu] = useState(false);
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
   const [showCharms, setShowCharms] = useState(false);
   const [showAbilities, setShowAbilities] = useState(false);
@@ -39,9 +44,18 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
   const [fps, setFps] = useState(60);
   const [showFps, setShowFps] = useState(() => SettingsManager.load().videoGraphics?.showFps ?? false);
   const [displayMode, setDisplayMode] = useState<'fit' | 'fill' | 'stretch'>(() => SettingsManager.load().videoGraphics?.displayMode ?? 'fit');
+  const [canvasDimensions, setCanvasDimensions] = useState<{ w: number; h: number }>(() => {
+    const vg = SettingsManager.load().videoGraphics;
+    return {
+      w: vg?.customWidth || Math.round(1600 * (vg?.resolutionScale ?? 1.0)),
+      h: vg?.customHeight || Math.round(900 * (vg?.resolutionScale ?? 1.0))
+    };
+  });
   const sequenceState = useRef<number>(0);
   const cursorCodeState = useRef<number>(0);
   const [cursorCodeNotification, setCursorCodeNotification] = useState<string | null>(null);
+  const videoRecorderRef = useRef<VideoRecorder | null>(null);
+  const isRecordingRef = useRef(false);
   const touchEnabled = SettingsManager.load().touchControls;
 
   // Pantheon State
@@ -57,6 +71,7 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
     finalTimeMs: number;
     finalTimeFormatted: string;
     replayFrames: ReplayFrame[];
+    videoBlobUrl?: string;
   } | null>(null);
   const [defeatInfo, setDefeatInfo] = useState<{
     defeatedByBoss: BossMetadata | null;
@@ -71,6 +86,10 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
     const unsub = SettingsManager.subscribe((s) => {
       setShowFps(s.videoGraphics?.showFps ?? false);
       setDisplayMode(s.videoGraphics?.displayMode ?? 'fit');
+      const vg = s.videoGraphics;
+      const targetW = vg?.customWidth || Math.round(1600 * (vg?.resolutionScale ?? 1.0));
+      const targetH = vg?.customHeight || Math.round(900 * (vg?.resolutionScale ?? 1.0));
+      setCanvasDimensions({ w: targetW, h: targetH });
     });
     return unsub;
   }, []);
@@ -129,14 +148,30 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
     // Strict Anti-Cheat check for Pantheon mode
     if (PantheonManager.isActive()) {
       PantheonManager.disableAllCheatsAndCodes();
+      
+      // Start Video Recording at the beginning of the Pantheon (battleIndex 0)
+      if (battleIndex === 0 && !isRecordingRef.current) {
+        const audioStream = AudioManager.getAudioStream();
+        videoRecorderRef.current = new VideoRecorder(canvasRef.current!, audioStream);
+        videoRecorderRef.current.start();
+        isRecordingRef.current = true;
+        console.log("Pantheon recording started (Master)");
+      }
     }
 
-    const engine = new GameEngine(canvasRef.current, (state) => {
+    const engine = new GameEngine(canvasRef.current!, (state) => {
       setGameState({ ...state });
 
       if (state.isGameOver && !isFinished) {
         isFinished = true;
         if (PantheonManager.isActive()) {
+          // Cancel recording on death
+          if (videoRecorderRef.current) {
+            videoRecorderRef.current.cancel();
+            videoRecorderRef.current = null;
+            isRecordingRef.current = false;
+          }
+
           const bossMeta = BossManager.getBossMetadata(BossManager.getActiveBossId());
           const bIndex = PantheonManager.getCurrentBossIndex() + 1;
           const totalB = PantheonManager.getTotalBosses();
@@ -176,11 +211,25 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
             });
           } else {
             // Conquered Pantheon of the Void!
-            setVictoryInfo({
-              finalTimeMs: next.finalTimeMs || 0,
-              finalTimeFormatted: next.finalTimeFormatted || timeFormatted,
-              replayFrames: next.replayFrames || []
-            });
+            if (videoRecorderRef.current) {
+              videoRecorderRef.current.stop().then(blob => {
+                const url = blob ? URL.createObjectURL(blob) : undefined;
+                setVictoryInfo({
+                  finalTimeMs: next.finalTimeMs || 0,
+                  finalTimeFormatted: next.finalTimeFormatted || timeFormatted,
+                  replayFrames: next.replayFrames || [],
+                  videoBlobUrl: url
+                });
+                videoRecorderRef.current = null;
+                isRecordingRef.current = false;
+              });
+            } else {
+              setVictoryInfo({
+                finalTimeMs: next.finalTimeMs || 0,
+                finalTimeFormatted: next.finalTimeFormatted || timeFormatted,
+                replayFrames: next.replayFrames || [],
+              });
+            }
           }
         } else {
           setTimeout(onVictory, 1500);
@@ -221,6 +270,7 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
           if (sequenceState.current >= 5) {
             sequenceState.current = 0;
             setShowAtomicConfirm(true);
+            (window as any).Achievements?.onSecretCodeUsed('QQRR2');
           }
         } else {
           sequenceState.current = (code === 'KeyQ') ? 1 : 0;
@@ -240,6 +290,7 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
           cursorCodeState.current++;
           if (cursorCodeState.current >= 5) {
             cursorCodeState.current = 0;
+            (window as any).Achievements?.onSecretCodeUsed('44552');
             if (engineRef.current) {
               const nextVal = !engineRef.current.isCursorCombatActive;
               engineRef.current.isCursorCombatActive = nextVal;
@@ -290,7 +341,7 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
     const engine = engineRef.current;
     if (!engine) return;
 
-    const isAnyMenuOpen = isPaused || showSettings || showOptionsMenu || showCharms || showAbilities || transitionInfo !== null || victoryInfo !== null || showLeaderboard || defeatInfo !== null;
+    const isAnyMenuOpen = isPaused || showSettings || showGamepadMenu || showOptionsMenu || showCharms || showAbilities || transitionInfo !== null || victoryInfo !== null || showLeaderboard || defeatInfo !== null;
     if (isAnyMenuOpen) {
       engine.running = false;
     } else {
@@ -301,7 +352,7 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
         engine.start();
       }
     }
-  }, [isPaused, showSettings, showOptionsMenu, showCharms, showAbilities, transitionInfo, victoryInfo, showLeaderboard, defeatInfo]);
+  }, [isPaused, showSettings, showGamepadMenu, showOptionsMenu, showCharms, showAbilities, transitionInfo, victoryInfo, showLeaderboard, defeatInfo]);
 
   return (
     <motion.div 
@@ -313,21 +364,30 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
     >
       <canvas 
         ref={canvasRef} 
-        width={1600} 
-        height={900} 
+        width={canvasDimensions.w} 
+        height={canvasDimensions.h} 
         className={`w-full h-full block bg-[#020617] touch-none ${displayMode === 'fill' ? 'object-cover' : displayMode === 'stretch' ? 'object-fill' : 'object-contain'}`}
+        style={{ imageRendering: 'pixelated' }}
+        onContextMenu={(e) => e.preventDefault()}
       />
       {touchEnabled && <MobileControls />}
       {gameState && <GameUI state={gameState} />}
 
-      {/* Pantheon of the Void Live Bottom-Right Stopwatch Timer */}
-      <PantheonTimer />
+      {/* Global Pantheon Timer Overlay - Centered at Top */}
+      {PantheonManager.isActive() && !gameState?.isGameOver && !gameState?.isVictory && (
+        <div className="absolute top-8 right-1/2 translate-x-1/2 z-30 pointer-events-none drop-shadow-lg">
+          <PantheonTimer />
+        </div>
+      )}
 
       {/* Top Right Quick Action Buttons */}
       <div className="absolute top-4 right-4 z-30 flex items-center gap-2">
         {PantheonManager.isActive() && (
           <button
-            onClick={() => setShowLeaderboard(true)}
+            onClick={() => {
+              AudioManager.playSound('select');
+              setShowLeaderboard(true);
+            }}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-amber-300 bg-slate-950/80 hover:bg-slate-900 border border-amber-500/50 hover:border-amber-400 rounded-full backdrop-blur-sm transition-all shadow-md"
             title="Placar de Líderes"
           >
@@ -337,27 +397,10 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
         )}
 
         <button
-          onClick={() => setShowAbilities(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-purple-300 bg-slate-950/70 hover:bg-slate-900 border border-purple-600/40 hover:border-purple-400 rounded-full backdrop-blur-sm transition-all shadow-md"
-          title="Poderes Nativos [P]"
-        >
-          <Zap className="w-3.5 h-3.5 text-purple-400" />
-          <span className="hidden sm:inline">Poderes</span>
-          <span className="text-[10px] text-slate-500 font-mono">[P]</span>
-        </button>
-
-        <button
-          onClick={() => setShowCharms(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-sky-300 bg-slate-950/70 hover:bg-slate-900 border border-sky-600/40 hover:border-sky-400 rounded-full backdrop-blur-sm transition-all shadow-md"
-          title="Amuletos [C ou Tab]"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-          <span className="hidden sm:inline">Amuletos</span>
-          <span className="text-[10px] text-slate-500 font-mono">[C]</span>
-        </button>
-
-        <button
-          onClick={() => setIsPaused(p => !p)}
+          onClick={() => {
+            AudioManager.playSound('select');
+            setIsPaused(p => !p);
+          }}
           className="px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-slate-300 bg-slate-950/70 hover:bg-slate-900 border border-slate-700 hover:border-slate-500 rounded-full backdrop-blur-sm transition-all shadow-md"
           title="Pausar [Esc]"
         >
@@ -367,68 +410,89 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
       
       {/* FPS Display Overlay */}
       {showFps && (
-        <div className="absolute top-4 right-28 z-30 bg-slate-950/80 border border-slate-800 text-amber-300 font-mono text-xs px-2.5 py-1 rounded backdrop-blur-sm pointer-events-none select-none shadow-md">
+        <div className="absolute top-4 right-32 z-30 bg-slate-950/80 border border-slate-800 text-amber-300 font-mono text-xs px-2.5 py-1 rounded backdrop-blur-sm pointer-events-none select-none shadow-md">
           {fps} FPS
         </div>
       )}
 
       {/* Pause Menu Modal */}
       <AnimatePresence>
-        {isPaused && !showSettings && !showOptionsMenu && !showCharms && !showAbilities && (
+        {isPaused && !showSettings && !showGamepadMenu && !showOptionsMenu && !showCharms && !showAbilities && (
           <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm z-40 flex flex-col items-center justify-center"
+            initial={{ opacity: 0 }} 
+            animate={{ opacity: 1 }} 
+            exit={{ opacity: 0 }}
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm z-40 flex flex-col items-center justify-center select-none"
           >
-            <h2 className="text-4xl font-serif text-slate-200 tracking-[0.25em] uppercase mb-8">
-              Jogo Pausado
-            </h2>
-            <div className="flex flex-col gap-3.5 w-64">
-              <button 
-                onClick={() => setIsPaused(false)}
-                className="flex items-center justify-center gap-2 px-8 py-3 text-base font-serif bg-slate-100 text-slate-950 hover:bg-white rounded-lg transition-all font-semibold"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>Continuar</span>
-              </button>
+            {/* Vignette effect */}
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_0%,rgba(0,0,0,0.4)_100%)] pointer-events-none" />
 
-              <button 
-                onClick={() => setShowAbilities(true)}
-                className="flex items-center justify-center gap-2 px-8 py-3 text-base font-serif border border-purple-600/60 bg-purple-950/40 text-purple-300 hover:bg-purple-900/50 hover:text-white rounded-lg transition-all"
-              >
-                <Zap className="w-4 h-4 text-purple-400" />
-                <span>Poderes Nativos</span>
-              </button>
+            <motion.h2 
+              initial={{ y: -10, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              className="text-4xl md:text-5xl font-serif text-slate-100 tracking-[0.4em] uppercase mb-12 drop-shadow-[0_0_15px_rgba(255,255,255,0.2)]"
+            >
+              Pausado
+            </motion.h2>
+            
+            <div className="flex flex-col items-center gap-1 w-full max-w-xs relative">
+              {/* Vertical list of HK-style menu buttons */}
+              <PauseMenuButton 
+                label="Continuar" 
+                onClick={() => setIsPaused(false)} 
+                primary 
+              />
+              
+              <div className="w-48 h-px bg-gradient-to-r from-transparent via-slate-700/50 to-transparent my-2" />
 
-              <button 
-                onClick={() => setShowCharms(true)}
-                className="flex items-center justify-center gap-2 px-8 py-3 text-base font-serif border border-sky-600/60 bg-sky-950/40 text-sky-300 hover:bg-sky-900/50 hover:text-white rounded-lg transition-all"
-              >
-                <Sparkles className="w-4 h-4 text-sky-400" />
-                <span>Trocar Amuletos</span>
-              </button>
+              <PauseMenuButton 
+                label="Amuletos" 
+                onClick={() => setShowCharms(true)} 
+              />
+              
+              <PauseMenuButton 
+                label="Ajustes de Vídeo" 
+                onClick={() => setShowOptionsMenu(true)} 
+              />
 
-              <button 
-                onClick={() => setShowOptionsMenu(true)}
-                className="flex items-center justify-center gap-2 px-8 py-3 text-base font-serif border border-amber-600/60 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50 hover:text-white rounded-lg transition-all"
-              >
-                <Sliders className="w-4 h-4 text-amber-400" />
-                <span>Configurações</span>
-              </button>
+              <PauseMenuButton 
+                label="Teclas de Atalho (Teclado)" 
+                onClick={() => setShowSettings(true)} 
+              />
 
-              <button 
-                onClick={() => setShowSettings(true)}
-                className="flex items-center justify-center gap-2 px-8 py-3 text-base font-serif border border-slate-700 text-slate-300 hover:bg-slate-900 hover:text-white rounded-lg transition-all"
-              >
-                <Sliders className="w-4 h-4 text-slate-400" />
-                <span>Controles (Teclas)</span>
-              </button>
-              <button 
-                onClick={requestFullscreen}
-                className="flex items-center justify-center gap-2 px-8 py-3 text-base font-serif border border-amber-600/60 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50 hover:text-white rounded-lg transition-all"
-              >
-                <Maximize className="w-4 h-4 text-amber-400" />
-                <span>Tela Cheia</span>
-              </button>
+              <PauseMenuButton 
+                label="Configurar Controle (Gamepad)" 
+                onClick={() => setShowGamepadMenu(true)} 
+              />
+
+              <PauseMenuButton 
+                label="Tela Cheia" 
+                onClick={requestFullscreen} 
+              />
+
+              <PauseMenuButton 
+                label="Baixar Jogo para PC (Atalho: AA DD 22)" 
+                onClick={async () => {
+                  AudioManager.playSound('apply');
+                  const res = await downloadGamePackage();
+                  window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
+                }} 
+              />
+
+              <div className="w-48 h-px bg-gradient-to-r from-transparent via-slate-700/50 to-transparent my-2" />
+
+              <PauseMenuButton 
+                label="Sair para o Menu" 
+                onClick={onBackToMenu}
+                danger
+              />
+            </div>
+            
+            {/* Bottom Flourish */}
+            <div className="mt-16 flex items-center gap-4 opacity-30">
+              <div className="w-12 h-0.5 bg-slate-500 rounded-full" />
+              <div className="w-2 h-2 rounded-full border border-slate-400 rotate-45" />
+              <div className="w-12 h-0.5 bg-slate-500 rounded-full" />
             </div>
           </motion.div>
         )}
@@ -438,6 +502,13 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
       <AnimatePresence>
         {showOptionsMenu && (
           <SettingsMenu onClose={() => setShowOptionsMenu(false)} />
+        )}
+      </AnimatePresence>
+
+      {/* Gamepad / Controller Settings Modal */}
+      <AnimatePresence>
+        {showGamepadMenu && (
+          <GamepadMenu onClose={() => setShowGamepadMenu(false)} />
         )}
       </AnimatePresence>
 
@@ -491,6 +562,7 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
             finalTimeMs={victoryInfo.finalTimeMs}
             finalTimeFormatted={victoryInfo.finalTimeFormatted}
             replayFrames={victoryInfo.replayFrames}
+            videoBlobUrl={victoryInfo.videoBlobUrl}
             onSubmitted={(recordId) => {
               setVictoryInfo(null);
               setHighlightRecordId(recordId);
@@ -573,6 +645,8 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
               <button
                 onClick={() => {
                   setShowAtomicConfirm(false);
+                  BossManager.setAtomic(true);
+                  (window as any).Achievements?.onAtomicRadianceSeen();
                   if (engineRef.current) {
                     engineRef.current.enableAtomicRadiance();
                   }
@@ -594,6 +668,71 @@ export function GameCanvas({ onGameOver, onVictory }: GameCanvasProps) {
         )}
       </AnimatePresence>
     </motion.div>
+  );
+}
+
+// --- Hollow Knight Styled Menu Button Helper ---
+function PauseMenuButton({ 
+  label, 
+  onClick, 
+  primary = false, 
+  danger = false 
+}: { 
+  label: string; 
+  onClick: () => void; 
+  primary?: boolean; 
+  danger?: boolean;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+
+  return (
+    <button
+      onClick={() => {
+        AudioManager.playSound('select');
+        onClick();
+      }}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      className={`group relative flex items-center justify-center py-3 px-12 transition-all duration-300 w-full ${
+        isHovered ? 'scale-110' : 'scale-100'
+      }`}
+    >
+      {/* Selection Markers (Hollow Knight Style) */}
+      <AnimatePresence>
+        {isHovered && (
+          <>
+            <motion.div
+              initial={{ opacity: 0, x: -10 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -10 }}
+              className="absolute left-0 text-amber-400 font-serif text-2xl"
+            >
+              ✦
+            </motion.div>
+            <motion.div
+              initial={{ opacity: 0, x: 10 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 10 }}
+              className="absolute right-0 text-amber-400 font-serif text-2xl"
+            >
+              ✦
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      <span className={`text-xl md:text-2xl font-serif tracking-[0.2em] uppercase font-bold transition-colors ${
+        isHovered 
+          ? 'text-amber-300 drop-shadow-[0_0_12px_rgba(251,191,36,0.5)]' 
+          : danger 
+            ? 'text-red-500/70' 
+            : primary 
+              ? 'text-slate-100' 
+              : 'text-slate-400'
+      }`}>
+        {label}
+      </span>
+    </button>
   );
 }
 

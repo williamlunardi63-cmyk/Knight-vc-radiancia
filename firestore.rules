@@ -1,10 +1,46 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUser(data) {
+      return data.username is string && data.username.size() <= 64;
+    }
+
+    function isValidRecord(data) {
+      return data.name is string && data.name.size() <= 64 &&
+             data.timeMs is number &&
+             data.timeFormatted is string;
+    }
+
+    // User data: arcade profile accounts
+    match /users/{userId} {
+      allow read: if true;
+      allow create, update: if isValidUser(request.resource.data);
+    }
+
+    // Pantheon records: Publicly readable, write allowed for valid records
     match /pantheon_records/{recordId} {
       allow read: if true;
-      allow create: if true;
-      allow update, delete: if false;
+      allow create, update: if isValidRecord(request.resource.data);
+      allow delete: if true; // Admin functionality in UI
+    }
+    
+    // Replay videos: Publicly readable, write allowed
+    match /replay_videos/{chunkId} {
+      allow read, write: if true;
     }
   }
 }

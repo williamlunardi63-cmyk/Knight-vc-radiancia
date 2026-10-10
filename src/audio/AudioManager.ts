@@ -9,6 +9,7 @@ export const AudioManager = {
   musicGainNode: null as GainNode | null,
   sfxGainNode: null as GainNode | null,
   gainNode: null as GainNode | null, // backward compatibility for sound effects
+  mediaStreamDestination: null as MediaStreamAudioDestinationNode | null,
   isInitialized: false,
   currentTrack: 'none' as 'none' | 'menu' | 'battle' | 'charms',
   currentBossMusicId: '' as string,
@@ -21,10 +22,12 @@ export const AudioManager = {
       this.masterGainNode = this.ctx.createGain();
       this.musicGainNode = this.ctx.createGain();
       this.sfxGainNode = this.ctx.createGain();
+      this.mediaStreamDestination = this.ctx.createMediaStreamDestination();
 
       this.musicGainNode.connect(this.masterGainNode);
       this.sfxGainNode.connect(this.masterGainNode);
       this.masterGainNode.connect(this.ctx.destination);
+      this.masterGainNode.connect(this.mediaStreamDestination);
 
       // Point gainNode to sfxGainNode so all existing sound effects route through SFX volume
       this.gainNode = this.sfxGainNode;
@@ -42,6 +45,11 @@ export const AudioManager = {
     } catch (e) {
       console.warn("Web Audio API not supported", e);
     }
+  },
+
+  getAudioStream(): MediaStream | null {
+    this.init();
+    return this.mediaStreamDestination ? this.mediaStreamDestination.stream : null;
   },
 
   connectMusic(node: AudioNode) {
@@ -445,72 +453,6 @@ export const AudioManager = {
         this.musicIntervals.push(starInterval);
         break;
       }
-      case 'radiant_seraph': {
-        // --- THE RADIANT SERAPH (O Serafim Radiante) ---
-        // Divine angelic choir, holy brass fanfare, and rapid radiant harpsichord ostinato in D Minor
-        // 1. Seraphic Cathedral Choir Drone (D3, A3, F4, D5)
-        const seraphPads = [146.83, 220.00, 349.23, 587.33];
-        seraphPads.forEach((freq, i) => {
-          const osc = this.ctx!.createOscillator();
-          osc.type = 'sine';
-          osc.frequency.value = freq;
-
-          const lfo = this.ctx!.createOscillator();
-          lfo.type = 'sine';
-          lfo.frequency.value = 0.35 + i * 0.08;
-          const lfoGain = this.ctx!.createGain();
-          lfoGain.gain.value = 1.3;
-          lfo.connect(osc.frequency);
-          lfo.start(time);
-          this.musicOscillators.push(lfo);
-
-          const filt = this.ctx!.createBiquadFilter();
-          filt.type = 'lowpass';
-          filt.frequency.value = 650;
-
-          const gain = this.ctx!.createGain();
-          gain.gain.setValueAtTime(0, time);
-          gain.gain.linearRampToValueAtTime(0.042 / (i + 1), time + 2);
-
-          osc.connect(filt);
-          filt.connect(gain);
-          this.connectMusic(gain);
-          osc.start(time);
-          this.musicOscillators.push(osc);
-        });
-
-        // 2. Rapid Divine Harpsichord & Tubular Bell Arpeggio
-        const seraphArp = [293.66, 349.23, 440.00, 523.25, 587.33, 698.46, 587.33, 440.00]; // D4, F4, A4, C5, D5, F5, D5, A4
-        let sIdx = 0;
-        const harpSpeed = phase === 'PHASE_3' ? 120 : phase === 'PHASE_2' ? 145 : 170;
-        const arpInterval = window.setInterval(() => {
-          if (!this.ctx || this.currentTrack !== 'battle') return;
-          const t = this.ctx.currentTime + 0.03;
-          const osc = this.ctx.createOscillator();
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(seraphArp[sIdx % seraphArp.length], t);
-
-          const filt = this.ctx.createBiquadFilter();
-          filt.type = 'bandpass';
-          filt.frequency.value = 950;
-          filt.Q.value = 2.0;
-
-          const gain = this.ctx.createGain();
-          gain.gain.setValueAtTime(0, t);
-          gain.gain.linearRampToValueAtTime(0.026, t + 0.015);
-          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
-
-          osc.connect(filt);
-          filt.connect(gain);
-          this.connectMusic(gain);
-          osc.start(t);
-          osc.stop(t + 0.22);
-          sIdx++;
-        }, harpSpeed);
-        this.musicIntervals.push(arpInterval);
-        break;
-      }
-
       case 'aura_eterna': {
         // --- AURA ETERNA (A Luz que Nunca Morre) ---
         // Divine hymn with golden cathedral organ, celestial choir and crystal glass bells
@@ -698,76 +640,207 @@ export const AudioManager = {
     if (!this.ctx || !this.gainNode) return;
     const time = this.ctx.currentTime;
     
-    // 1. Blade whoosh (filtered noise/bandpass sweep)
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(600, time);
-    osc.frequency.exponentialRampToValueAtTime(150, time + 0.12);
+    // 1. Sharp metallic blade whistle (Airy high steel edge)
+    const edgeOsc = this.ctx.createOscillator();
+    edgeOsc.type = 'triangle';
+    edgeOsc.frequency.setValueAtTime(1400, time);
+    edgeOsc.frequency.exponentialRampToValueAtTime(320, time + 0.12);
+
+    const edgeGain = this.ctx.createGain();
+    edgeGain.gain.setValueAtTime(0.09, time);
+    edgeGain.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
+
+    edgeOsc.connect(edgeGain);
+    edgeGain.connect(this.gainNode);
+    edgeOsc.start(time);
+    edgeOsc.stop(time + 0.13);
+
+    // 2. Blade rushing whoosh (resonant bandpass sweep)
+    const whooshOsc = this.ctx.createOscillator();
+    whooshOsc.type = 'sawtooth';
+    whooshOsc.frequency.setValueAtTime(750, time);
+    whooshOsc.frequency.exponentialRampToValueAtTime(120, time + 0.14);
     
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1200, time);
-    filter.frequency.exponentialRampToValueAtTime(300, time + 0.12);
-    filter.Q.value = 3;
+    filter.frequency.setValueAtTime(1800, time);
+    filter.frequency.exponentialRampToValueAtTime(420, time + 0.14);
+    filter.Q.value = 4.2;
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.12, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
+    const whooshGain = this.ctx.createGain();
+    whooshGain.gain.setValueAtTime(0.18, time);
+    whooshGain.gain.exponentialRampToValueAtTime(0.001, time + 0.14);
 
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.gainNode);
+    whooshOsc.connect(filter);
+    filter.connect(whooshGain);
+    whooshGain.connect(this.gainNode);
 
-    osc.start(time);
-    osc.stop(time + 0.13);
+    whooshOsc.start(time);
+    whooshOsc.stop(time + 0.15);
+
+    // 3. Sub-bass kinetic body punch
+    const bodyOsc = this.ctx.createOscillator();
+    bodyOsc.type = 'sine';
+    bodyOsc.frequency.setValueAtTime(260, time);
+    bodyOsc.frequency.exponentialRampToValueAtTime(65, time + 0.10);
+
+    const bodyGain = this.ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.10, time);
+    bodyGain.gain.exponentialRampToValueAtTime(0.001, time + 0.10);
+
+    bodyOsc.connect(bodyGain);
+    bodyGain.connect(this.gainNode);
+    bodyOsc.start(time);
+    bodyOsc.stop(time + 0.11);
   },
 
   playNailHit() {
     if (!this.ctx || !this.gainNode) return;
     const time = this.ctx.currentTime;
     
-    // Metallic chime hit
+    // 1. Iconic Hollow Knight Metallic Clink & Schwing (Dual Chime Ring)
     const osc1 = this.ctx.createOscillator();
     osc1.type = 'triangle';
-    osc1.frequency.setValueAtTime(987.77, time); // B5
-    osc1.frequency.exponentialRampToValueAtTime(400, time + 0.15);
+    osc1.frequency.setValueAtTime(1975.53, time); // B6 metallic ring
+    osc1.frequency.exponentialRampToValueAtTime(780, time + 0.22);
 
     const osc2 = this.ctx.createOscillator();
     osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(1567.98, time); // G6
+    osc2.frequency.setValueAtTime(2793.83, time); // F7 metallic harmonic
+    osc2.frequency.exponentialRampToValueAtTime(1400, time + 0.18);
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.15, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
+    const chimeGain = this.ctx.createGain();
+    chimeGain.gain.setValueAtTime(0.24, time);
+    chimeGain.gain.exponentialRampToValueAtTime(0.001, time + 0.22);
 
-    osc1.connect(gain);
-    osc2.connect(gain);
-    gain.connect(this.gainNode);
+    osc1.connect(chimeGain);
+    osc2.connect(chimeGain);
+    chimeGain.connect(this.gainNode);
 
     osc1.start(time);
     osc2.start(time);
-    osc1.stop(time + 0.2);
-    osc2.stop(time + 0.2);
+    osc1.stop(time + 0.23);
+    osc2.stop(time + 0.23);
+
+    // 2. Heavy Impact Thump & Shell Crack
+    const crackOsc = this.ctx.createOscillator();
+    crackOsc.type = 'sawtooth';
+    crackOsc.frequency.setValueAtTime(320, time);
+    crackOsc.frequency.exponentialRampToValueAtTime(55, time + 0.12);
+
+    const crackFilter = this.ctx.createBiquadFilter();
+    crackFilter.type = 'lowpass';
+    crackFilter.frequency.setValueAtTime(900, time);
+    crackFilter.frequency.exponentialRampToValueAtTime(180, time + 0.12);
+
+    const crackGain = this.ctx.createGain();
+    crackGain.gain.setValueAtTime(0.22, time);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, time + 0.13);
+
+    crackOsc.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(this.gainNode);
+
+    crackOsc.start(time);
+    crackOsc.stop(time + 0.14);
+
+    // 3. High-Frequency Spark Shimmer
+    const sparkOsc = this.ctx.createOscillator();
+    sparkOsc.type = 'sine';
+    sparkOsc.frequency.setValueAtTime(3951.07, time); // B7 spark
+    
+    const sparkGain = this.ctx.createGain();
+    sparkGain.gain.setValueAtTime(0.08, time);
+    sparkGain.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
+
+    sparkOsc.connect(sparkGain);
+    sparkGain.connect(this.gainNode);
+    sparkOsc.start(time);
+    sparkOsc.stop(time + 0.16);
   },
 
   playPogo() {
     if (!this.ctx || !this.gainNode) return;
     const time = this.ctx.currentTime;
     
+    // 1. Sharp blade rebound clink
+    const clink = this.ctx.createOscillator();
+    clink.type = 'triangle';
+    clink.frequency.setValueAtTime(1480, time);
+    clink.frequency.exponentialRampToValueAtTime(600, time + 0.12);
+
+    const clinkGain = this.ctx.createGain();
+    clinkGain.gain.setValueAtTime(0.22, time);
+    clinkGain.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
+
+    clink.connect(clinkGain);
+    clinkGain.connect(this.gainNode);
+    clink.start(time);
+    clink.stop(time + 0.13);
+
+    // 2. Upward spring lift bounce
+    const spring = this.ctx.createOscillator();
+    spring.type = 'sine';
+    spring.frequency.setValueAtTime(380, time);
+    spring.frequency.exponentialRampToValueAtTime(960, time + 0.14);
+
+    const springGain = this.ctx.createGain();
+    springGain.gain.setValueAtTime(0.18, time);
+    springGain.gain.exponentialRampToValueAtTime(0.001, time + 0.26);
+
+    spring.connect(springGain);
+    springGain.connect(this.gainNode);
+    spring.start(time);
+    spring.stop(time + 0.28);
+  },
+
+  playJump() {
+    if (!this.ctx || !this.gainNode) return;
+    const time = this.ctx.currentTime;
+
+    // Soft airy cloth leap rustle + upward lift
     const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(350, time);
-    osc.frequency.linearRampToValueAtTime(800, time + 0.08);
-    osc.frequency.exponentialRampToValueAtTime(400, time + 0.2);
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(260, time);
+    osc.frequency.exponentialRampToValueAtTime(540, time + 0.14);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(800, time);
+    filter.frequency.exponentialRampToValueAtTime(1600, time + 0.14);
+    filter.Q.value = 2.5;
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.15, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.22);
+    gain.gain.setValueAtTime(0.07, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.gainNode);
+
+    osc.start(time);
+    osc.stop(time + 0.16);
+  },
+
+  playLanding() {
+    if (!this.ctx || !this.gainNode) return;
+    const time = this.ctx.currentTime;
+
+    // Soft stone step thud + cloak settling
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(110, time);
+    osc.frequency.exponentialRampToValueAtTime(45, time + 0.09);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.09, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.10);
 
     osc.connect(gain);
     gain.connect(this.gainNode);
+
     osc.start(time);
-    osc.stop(time + 0.25);
+    osc.stop(time + 0.11);
   },
 
   playParryClash() {
@@ -1572,19 +1645,57 @@ export const AudioManager = {
     if (!this.ctx || !this.gainNode) return;
     const time = this.ctx.currentTime;
 
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(220, time);
-    osc.frequency.exponentialRampToValueAtTime(70, time + 0.2);
+    // 1. Visceral Shell Fracture Crack (Hollow Knight Mask Break transient)
+    const crack = this.ctx.createOscillator();
+    crack.type = 'sawtooth';
+    crack.frequency.setValueAtTime(480, time);
+    crack.frequency.exponentialRampToValueAtTime(75, time + 0.14);
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.12, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.2);
+    const crackFilter = this.ctx.createBiquadFilter();
+    crackFilter.type = 'bandpass';
+    crackFilter.frequency.setValueAtTime(1400, time);
+    crackFilter.frequency.exponentialRampToValueAtTime(320, time + 0.14);
+    crackFilter.Q.value = 3;
 
-    osc.connect(gain);
-    gain.connect(this.gainNode);
-    osc.start(time);
-    osc.stop(time + 0.22);
+    const crackGain = this.ctx.createGain();
+    crackGain.gain.setValueAtTime(0.24, time);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
+
+    crack.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(this.gainNode);
+    crack.start(time);
+    crack.stop(time + 0.16);
+
+    // 2. Heavy Void Impact Thump (Visceral sub-bass body punch)
+    const thump = this.ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(145, time);
+    thump.frequency.exponentialRampToValueAtTime(38, time + 0.18);
+
+    const thumpGain = this.ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.28, time);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, time + 0.20);
+
+    thump.connect(thumpGain);
+    thumpGain.connect(this.gainNode);
+    thump.start(time);
+    thump.stop(time + 0.22);
+
+    // 3. Eerie Mask Ring (Lingering hollow tone)
+    const ring = this.ctx.createOscillator();
+    ring.type = 'triangle';
+    ring.frequency.setValueAtTime(220, time);
+    ring.frequency.exponentialRampToValueAtTime(110, time + 0.35);
+
+    const ringGain = this.ctx.createGain();
+    ringGain.gain.setValueAtTime(0.08, time);
+    ringGain.gain.exponentialRampToValueAtTime(0.001, time + 0.36);
+
+    ring.connect(ringGain);
+    ringGain.connect(this.gainNode);
+    ring.start(time);
+    ring.stop(time + 0.38);
   },
 
   playCustomSound(type: string) {
@@ -1612,7 +1723,7 @@ export const AudioManager = {
     }
   },
 
-  playSound(type: 'hover' | 'select' | 'bind' | 'apply' | 'cancel' | 'error') {
+  playSound(type: 'hover' | 'select' | 'bind' | 'apply' | 'cancel' | 'error' | 'achievement') {
     if (!this.ctx || !this.gainNode) return;
     const time = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -1668,6 +1779,41 @@ export const AudioManager = {
       oscGain.gain.exponentialRampToValueAtTime(0.001, time + 0.1);
       osc.start(time);
       osc.stop(time + 0.1);
+    } else if (type === 'achievement') {
+      // Iconic Steam achievement chime: two bright, crystalline bell tones
+      // Note 1 (G5: 783.99 Hz), Note 2 (C6: 1046.50 Hz) with soft bell harmonics
+      const osc2 = this.ctx.createOscillator();
+      const osc2Gain = this.ctx.createGain();
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(this.gainNode);
+
+      osc.type = 'sine';
+      osc2.type = 'triangle';
+
+      // Primary chime
+      osc.frequency.setValueAtTime(783.99, time);
+      osc.frequency.setValueAtTime(1046.50, time + 0.12);
+
+      // Harmonic chime
+      osc2.frequency.setValueAtTime(1567.98, time);
+      osc2.frequency.setValueAtTime(2093.00, time + 0.12);
+
+      oscGain.gain.setValueAtTime(0, time);
+      oscGain.gain.linearRampToValueAtTime(0.12, time + 0.02);
+      oscGain.gain.setValueAtTime(0.06, time + 0.11);
+      oscGain.gain.linearRampToValueAtTime(0.14, time + 0.14);
+      oscGain.gain.exponentialRampToValueAtTime(0.001, time + 0.85);
+
+      osc2Gain.gain.setValueAtTime(0, time);
+      osc2Gain.gain.linearRampToValueAtTime(0.04, time + 0.02);
+      osc2Gain.gain.setValueAtTime(0.02, time + 0.11);
+      osc2Gain.gain.linearRampToValueAtTime(0.05, time + 0.14);
+      osc2Gain.gain.exponentialRampToValueAtTime(0.001, time + 0.65);
+
+      osc.start(time);
+      osc.stop(time + 0.85);
+      osc2.start(time);
+      osc2.stop(time + 0.85);
     }
   },
 

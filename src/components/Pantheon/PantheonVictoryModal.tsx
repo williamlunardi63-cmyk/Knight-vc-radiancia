@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { Trophy, Sparkles, Timer, Check, Flame, Swords, ShieldCheck, ArrowRight, AlertTriangle } from 'lucide-react';
+import { Trophy, Sparkles, Timer, Check, Swords, ShieldCheck, ArrowRight, Lock, User } from 'lucide-react';
 import { CharmManager } from '../../charms/manager';
 import { PantheonLeaderboard, ReplayFrame } from '../../game/pantheon/PantheonLeaderboard';
 import { AccountManager } from '../../game/pantheon/AccountManager';
 import { AudioManager } from '../../audio/AudioManager';
+import { uploadVideoToCloud } from '../../utils/cloudVideoStorage';
 
 interface PantheonVictoryModalProps {
   finalTimeMs: number;
   finalTimeFormatted: string;
   replayFrames?: ReplayFrame[];
+  videoBlobUrl?: string;
   onSubmitted: (newRecordId: string) => void;
   onCancel: () => void;
 }
@@ -18,25 +20,65 @@ export function PantheonVictoryModal({
   finalTimeMs,
   finalTimeFormatted,
   replayFrames = [],
+  videoBlobUrl,
   onSubmitted,
   onCancel
 }: PantheonVictoryModalProps) {
   const currentUser = AccountManager.getCurrentUser();
   const [playerName, setPlayerName] = useState(currentUser?.username || '');
+  const [wantAccount, setWantAccount] = useState(false);
+  const [accountPassword, setAccountPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const equippedCharms = CharmManager.getEquippedCharms();
-  const isGuest = !currentUser;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isGuest) return;
+    if (isSubmitting) return;
+
     AudioManager.playSound('apply');
     setIsSubmitting(true);
+
     const finalName = playerName.trim() || currentUser?.username || 'Guerreiro do Vazio';
-    const newRecord = await PantheonLeaderboard.addRecord(finalName, finalTimeMs, finalTimeFormatted, replayFrames);
-    setTimeout(() => {
-      onSubmitted(newRecord.id);
-    }, 400);
+
+    // If guest provided password, create account to protect record
+    if (!currentUser && wantAccount && accountPassword.length >= 3) {
+      AccountManager.loginOrRegister(finalName, accountPassword);
+    } else if (!currentUser) {
+      AccountManager.setCurrentUser(finalName);
+    }
+
+    try {
+      const { record, isNewBest } = await PantheonLeaderboard.addRecord(finalName, finalTimeMs, finalTimeFormatted, replayFrames);
+      
+      try {
+        const allRecords = await PantheonLeaderboard.getRecords();
+        const myRank = allRecords.findIndex(r => r.id === record.id) + 1;
+        if (myRank > 0 && myRank <= 5) {
+          (window as any).Achievements?.onTopFiveLeaderboard();
+        }
+      } catch (err) {}
+
+      if (videoBlobUrl && isNewBest) {
+        // Upload to cloud (which also saves locally) in the background so we don't block the UI
+        uploadVideoToCloud(record.id, videoBlobUrl).then(success => {
+          if (success) {
+            PantheonLeaderboard.updateRecord(record.id, { hasCloudVideo: true });
+          }
+        });
+      }
+      setTimeout(() => {
+        onSubmitted(record.id);
+      }, 300);
+    } catch (err) {
+      console.error('Error saving record:', err);
+      const fallbackId = 'rec_local_' + Date.now();
+      if (videoBlobUrl) {
+        uploadVideoToCloud(fallbackId, videoBlobUrl);
+      }
+      setTimeout(() => {
+        onSubmitted(fallbackId);
+      }, 300);
+    }
   };
 
   return (
@@ -71,8 +113,8 @@ export function PantheonVictoryModal({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-6">
-          {/* Time & Build Stats Cards */}
+        <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-5">
+          {/* Time & Boss Stats Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Time Card */}
             <div className="bg-slate-900/90 border border-amber-500/40 p-4 rounded-2xl flex items-center justify-between shadow-inner">
@@ -109,7 +151,7 @@ export function PantheonVictoryModal({
             </div>
           </div>
 
-          {/* Charms Build Used (Bild de amuletos usado) */}
+          {/* Charms Build Used */}
           <div className="bg-slate-950/60 border border-slate-800/80 p-4 rounded-2xl space-y-2">
             <div className="flex items-center justify-between text-xs text-slate-400 font-sans font-bold">
               <span className="flex items-center gap-1.5 uppercase tracking-wider text-amber-400">
@@ -146,63 +188,121 @@ export function PantheonVictoryModal({
             </div>
           </div>
 
-          {/* Name Input Field or Guest Warning */}
-          {isGuest ? (
-            <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/50 flex items-start gap-3">
-              <AlertTriangle className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" />
-              <div className="text-xs text-slate-200 font-sans leading-relaxed">
-                <span className="font-bold text-amber-300 block mb-1">Modo Convidado (Sem Conta)</span>
-                Você concluiu o Panteão do Vazio com sucesso, mas como está jogando sem conta, <span className="text-red-400 font-bold">seu recorde não pode ser salvo no Placar de Líderes</span>. Para salvar e atualizar seus recordes futuros, jogue logado em uma conta!
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-2">
+          {/* Name & Registration Input */}
+          <div className="space-y-3 bg-slate-950/50 border border-amber-500/30 p-4 rounded-2xl">
+            <div className="flex items-center justify-between">
               <label 
                 htmlFor="player-name-input"
                 className="text-xs uppercase font-sans tracking-widest text-amber-300 font-bold flex items-center gap-2"
               >
-                <span>Seu Nome para o Placar dos Campeões:</span>
+                <User className="w-4 h-4 text-amber-400" />
+                <span>Nome para o Placar dos Campeões:</span>
               </label>
-              <input
-                id="player-name-input"
-                type="text"
-                required
-                maxLength={26}
-                readOnly
-                value={playerName}
-                className="w-full bg-slate-900 border-2 border-amber-500/50 rounded-xl px-4 py-3 text-base text-amber-200 font-serif shadow-lg cursor-not-allowed opacity-90"
-              />
-              <span className="text-[11px] text-slate-400 font-sans block">
-                Gravando recorde para sua conta. Caso este tempo supere seu recorde anterior, ele será automaticamente atualizado.
-              </span>
+
+              {currentUser && (
+                <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full font-sans flex items-center gap-1 font-semibold">
+                  <ShieldCheck className="w-3 h-3 text-amber-400" />
+                  Conta: {currentUser.username}
+                </span>
+              )}
             </div>
-          )}
 
-          {/* Submit Button */}
-          <div className="flex items-center justify-end gap-3 pt-2">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="px-5 py-2.5 text-xs font-serif uppercase tracking-widest text-slate-400 hover:text-white transition-colors"
-            >
-              {isGuest ? 'Retornar ao Menu' : 'Pular'}
-            </button>
+            <input
+              id="player-name-input"
+              type="text"
+              required
+              maxLength={26}
+              value={playerName}
+              onChange={(e) => setPlayerName(e.target.value)}
+              placeholder="Digite seu nome ou apelido de guerreiro..."
+              className="w-full bg-slate-900 border-2 border-amber-500/50 focus:border-amber-400 rounded-xl px-4 py-3 text-base text-amber-200 placeholder-slate-600 font-serif shadow-lg outline-none transition-all"
+            />
 
-            {!isGuest && (
+            {!currentUser && (
+              <div className="pt-1 border-t border-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => setWantAccount(!wantAccount)}
+                  className="text-xs text-amber-400/90 hover:text-amber-300 font-sans flex items-center gap-1.5 underline underline-offset-4 transition-colors"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>
+                    {wantAccount 
+                      ? 'Descartar senha (registrar diretamente apenas com nome)' 
+                      : 'Proteger nome com senha para futuras vitórias (opcional)'}
+                  </span>
+                </button>
+
+                {wantAccount && (
+                  <div className="mt-2 space-y-1">
+                    <input
+                      type="password"
+                      value={accountPassword}
+                      onChange={(e) => setAccountPassword(e.target.value)}
+                      placeholder="Digite uma senha (mínimo 3 caracteres)..."
+                      className="w-full bg-slate-900/90 border border-slate-700 focus:border-amber-400 rounded-xl px-4 py-2 text-sm text-slate-200 placeholder-slate-600 font-sans outline-none"
+                    />
+                    <span className="text-[10px] text-slate-400 font-sans block">
+                      Criará uma conta com este nome e senha para que ninguém sobrescreva seu recorde.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <span className="text-[11px] text-slate-400 font-sans block">
+              Seu tempo será publicado no Placar Oficial do Panteão e exibido com destaque imediato!
+            </span>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex items-center justify-between gap-3 pt-2">
+            <div>
+              {videoBlobUrl && (
+                <a
+                  href={videoBlobUrl}
+                  download={`panteao_vitoria_${finalTimeFormatted.replace(':', '_')}.webm`}
+                  className="px-4 py-2.5 text-xs font-sans text-amber-400 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 rounded-xl flex items-center gap-2 transition-colors"
+                  title="Baixar vídeo da gameplay em MP4/WebM"
+                >
+                  Baixar Vídeo (MP4)
+                </a>
+              )}
+            </div>
+            
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={onCancel}
+                className="px-5 py-2.5 text-xs font-serif uppercase tracking-widest text-slate-400 hover:text-white transition-colors"
+              >
+                Pular
+              </button>
+
               <button
                 id="btn-submit-pantheon-record"
                 type="submit"
                 disabled={isSubmitting}
-                className="px-8 py-3 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 rounded-xl font-bold uppercase tracking-widest text-xs font-serif flex items-center gap-2 transition-all hover:scale-105 shadow-[0_0_25px_rgba(245,158,11,0.4)] disabled:opacity-50"
+                className="px-8 py-3.5 bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-400 hover:from-amber-400 hover:to-yellow-300 text-slate-950 rounded-xl font-black uppercase tracking-widest text-xs font-serif flex items-center gap-2 transition-all hover:scale-105 shadow-[0_0_30px_rgba(245,158,11,0.5)] disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Check className="w-4 h-4" />
-                <span>Gravar no Placar de Líderes</span>
-                <ArrowRight className="w-4 h-4" />
+                {isSubmitting ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                    <span>Registrando no Placar...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4 stroke-[3]" />
+                    <span>Registrar no Placar</span>
+                    <ArrowRight className="w-4 h-4 stroke-[3]" />
+                  </>
+                )}
               </button>
-            )}
+            </div>
           </div>
         </form>
       </div>
     </motion.div>
   );
 }
+

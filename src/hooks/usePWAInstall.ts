@@ -8,6 +8,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     globalDeferredPrompt = e;
+    (window as any).__pwaDeferredPrompt = e;
   });
 }
 

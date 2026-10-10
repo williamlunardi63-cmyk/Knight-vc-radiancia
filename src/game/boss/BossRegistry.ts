@@ -2,7 +2,6 @@ import type { BossAI } from './BossAI';
 import type { AbsoluteKnightAI } from './AbsoluteKnightAI';
 import type { MoonLordAI } from './MoonLordAI';
 import type { AuraEternaAI } from './AuraEternaAI';
-import type { RadiantSeraphAI } from './RadiantSeraphAI';
 
 export interface BossMetadata {
   id: string;
@@ -18,18 +17,6 @@ export interface BossMetadata {
 }
 
 export const BOSS_REGISTRY: BossMetadata[] = [
-  {
-    id: 'radiant_seraph',
-    name: 'The Radiant Seraph',
-    subtitle: 'O Serafim Radiante • O Guardião / O Ascendente / O Vórtice Celestial',
-    description: 'Arcanjo celestial de 4, 6 e 8 asas divinas armado com a Alabarda Solar. IA Adaptativa que analisa a distância do Cavaleiro (orbes teleguiados de longe, raios velozes de perto e Raio Interruptor contra cura). Apresenta Raios com Chão Incandescente (scorch patches), Sobrecarga de Raio interrompível por golpes pesados, Orbes Estelares em campos geométricos e o Vórtice Solar gravitacional com núcleo vulnerável exposto!',
-    difficulty: 'Pesadelo',
-    iconColor: '#fef08a',
-    themeColor: 'from-amber-400/35 via-yellow-600/25 to-slate-950',
-    phaseCount: 3,
-    hasAdaptiveAI: true,
-    hasParry: true
-  },
   {
     id: 'aura_eterna',
     name: 'Aura Eterna',
@@ -82,6 +69,7 @@ export const BOSS_REGISTRY: BossMetadata[] = [
 
 export class BossManager {
   private static activeBossId: string = 'radiance';
+  private static atomicMode: boolean = false;
 
   static getActiveBossId(): string {
     return this.activeBossId;
@@ -89,6 +77,14 @@ export class BossManager {
 
   static setActiveBoss(id: string) {
     this.activeBossId = id;
+  }
+
+  static isAtomic(): boolean {
+    return this.atomicMode;
+  }
+
+  static setAtomic(val: boolean) {
+    this.atomicMode = val;
   }
 
   static getBossMetadata(id: string): BossMetadata {

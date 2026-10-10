@@ -111,14 +111,14 @@ export const CharmEffectSystem = {
     const hasMarkOfPride = equippedSet.has('mark_of_pride');
 
     if (hasLongnail) {
-      mods.nailRangeMultiplier += 0.20;
+      mods.nailRangeMultiplier += 0.18; // +18% alcance (Ferrão Longo)
     }
     if (hasMarkOfPride) {
-      mods.nailRangeMultiplier += 0.30;
+      mods.nailRangeMultiplier += 0.25; // +25% alcance (Marca do Orgulho)
     }
-    // Synergy Combo: Longnail + Mark of Pride stack together with an extra +30% boost (Colossal Reach combo!)
+    // Sinergia: Ferrão Longo + Marca do Orgulho (+40% alcance harmonioso, poderoso e balanceado)
     if (hasLongnail && hasMarkOfPride) {
-      mods.nailRangeMultiplier += 0.30; // +80% total colossal range!
+      mods.nailRangeMultiplier = 1.40;
       mods.colossalReachCombo = true;
     }
     if (equippedSet.has('fury_of_the_fallen')) {

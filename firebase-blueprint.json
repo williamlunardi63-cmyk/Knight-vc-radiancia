@@ -1,27 +1,92 @@
 {
-  "rulesVersion": "2",
-  "collections": [
-    {
-      "name": "pantheon_records",
-      "description": "Stores leaderboard records for the Pantheon mode. Anyone can read or create, but not update/delete.",
-      "securityRules": {
-        "read": "true",
-        "create": "true",
-        "update": "false",
-        "delete": "false"
+  "entities": {
+    "pantheon_record": {
+      "title": "Pantheon Record",
+      "description": "Speedrun leaderboard record for Pantheon of the Void",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Player or warrior nickname"
+        },
+        "date": {
+          "type": "string",
+          "description": "Completion date and time"
+        },
+        "timeMs": {
+          "type": "number",
+          "description": "Total elapsed time in milliseconds"
+        },
+        "timeFormatted": {
+          "type": "string",
+          "description": "Formatted time representation"
+        },
+        "equippedCharms": {
+          "type": "array",
+          "description": "Equipped charm metadata"
+        },
+        "notchesUsed": {
+          "type": "number",
+          "description": "Charms notches used"
+        },
+        "maxNotches": {
+          "type": "number",
+          "description": "Maximum charms notches available"
+        },
+        "hasCursorMaster": {
+          "type": "boolean",
+          "description": "Whether Cursor Master charm was active"
+        },
+        "replayFrames": {
+          "type": "string",
+          "description": "Serialized replay frame data"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp",
+          "format": "date-time"
+        }
       },
-      "fields": {
-        "name": "string",
-        "date": "string",
-        "timeMs": "number",
-        "timeFormatted": "string",
-        "equippedCharms": "array",
-        "notchesUsed": "number",
-        "maxNotches": "number",
-        "hasCursorMaster": "boolean",
-        "replayFrames": "string",
-        "createdAt": "timestamp"
-      }
+      "required": ["name", "timeMs", "timeFormatted"]
+    },
+    "user_data": {
+      "title": "User Data",
+      "description": "Persistent user account data including achievements and settings",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "Unique username"
+        },
+        "achievements": {
+          "type": "object",
+          "description": "Map of achievement ID to unlock data"
+        },
+        "persistentState": {
+          "type": "object",
+          "description": "Achievement manager persistent state (codesUsed, pureDefeats)"
+        },
+        "settings": {
+          "type": "object",
+          "description": "User game settings (audio, graphics, controls)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last sync timestamp",
+          "format": "date-time"
+        }
+      },
+      "required": ["username"]
     }
-  ]
+  },
+  "firestore": {
+    "/pantheon_records/{recordId}": {
+      "schema": "pantheon_record",
+      "description": "Pantheon speedrun records collection"
+    },
+    "/users/{userId}": {
+      "schema": "user_data",
+      "description": "User profile data collection"
+    }
+  }
 }

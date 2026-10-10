@@ -83,6 +83,10 @@ export class DamageSystem {
       return { applied: false, damage: 0, previousHealth: totalHealth, newHealth: totalHealth, died: false, blocked: true };
     }
 
+    if ((window as any).Achievements) {
+      (window as any).Achievements.onPlayerTookDamage();
+    }
+
     const prevHP = player.health;
     const prevLifeblood = player.lifeblood;
     const prevDisplayHealth = prevHP + prevLifeblood;

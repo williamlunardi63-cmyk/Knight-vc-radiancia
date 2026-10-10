@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Search,
   Play,
+  Monitor,
   Key,
   Edit3,
   Trash2
@@ -21,6 +22,7 @@ import { PantheonLeaderboard, PantheonRecord } from '../../game/pantheon/Pantheo
 import { AccountManager } from '../../game/pantheon/AccountManager';
 import { PantheonReplayModal } from './PantheonReplayModal';
 import { AudioManager } from '../../audio/AudioManager';
+import { downloadVideoFromCloud } from '../../utils/cloudVideoStorage';
 
 interface PantheonLeaderboardModalProps {
   onClose: () => void;
@@ -33,9 +35,33 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
   const [searchTerm, setSearchTerm] = useState('');
   const [activeCategory, setActiveCategory] = useState<'standard' | 'cursor'>('standard');
   const [selectedReplayRecord, setSelectedReplayRecord] = useState<PantheonRecord | null>(null);
+  const [videoUrlForReplay, setVideoUrlForReplay] = useState<string | null>(null);
+  const [loadingVideoId, setLoadingVideoId] = useState<string | null>(null);
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => AccountManager.isKnightzinhoAuthenticated());
 
   const [adminClickCount, setAdminClickCount] = useState(0);
+
+  const refreshRecords = async () => {
+    setIsLoading(true);
+    const data = await PantheonLeaderboard.getRecords();
+    setRecords(data);
+    setIsLoading(false);
+    
+    const user = AccountManager.getCurrentUser();
+    if (user?.username) {
+      const userIdx = data.findIndex(r => r.name.toLowerCase() === user.username.toLowerCase());
+      if (userIdx !== -1 && userIdx < 5) {
+        (window as any).Achievements?.onTopFiveLeaderboard();
+      }
+    }
+
+    if (highlightRecordId) {
+      const target = data.find(r => r.id === highlightRecordId);
+      if (target) {
+        setActiveCategory(target.hasCursorMaster ? 'cursor' : 'standard');
+      }
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -43,10 +69,25 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
       if (mounted) {
         setRecords(data);
         setIsLoading(false);
+
+        const user = AccountManager.getCurrentUser();
+        if (user?.username) {
+          const userIdx = data.findIndex(r => r.name.toLowerCase() === user.username.toLowerCase());
+          if (userIdx !== -1 && userIdx < 5) {
+            (window as any).Achievements?.onTopFiveLeaderboard();
+          }
+        }
+
+        if (highlightRecordId) {
+          const target = data.find(r => r.id === highlightRecordId);
+          if (target) {
+            setActiveCategory(target.hasCursorMaster ? 'cursor' : 'standard');
+          }
+        }
       }
     });
     return () => { mounted = false; };
-  }, []);
+  }, [highlightRecordId]);
 
   const handleSecretAdminTrigger = () => {
     setAdminClickCount(prev => {
@@ -93,9 +134,18 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
   const handleDeleteRecord = async (recordId: string) => {
     AudioManager.playSound('select');
     if (window.confirm('Tem certeza que deseja remover este recorde da tabela do Panteão?')) {
-      const updated = await PantheonLeaderboard.deleteRecord(recordId);
-      setRecords(updated);
-      AudioManager.playSound('apply');
+      try {
+        setLoadingVideoId(recordId); // Reuse loading state for delete feedback
+        const updated = await PantheonLeaderboard.deleteRecord(recordId);
+        setRecords(updated);
+        AudioManager.playSound('apply');
+        console.log('Record deleted successfully');
+      } catch (err) {
+        console.error('Delete failed:', err);
+        alert('Falha ao excluir o registro. Verifique sua conexão.');
+      } finally {
+        setLoadingVideoId(null);
+      }
     }
   };
 
@@ -113,6 +163,10 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
 
   const standardCount = records.filter(r => !r.hasCursorMaster).length;
   const cursorCount = records.filter(r => r.hasCursorMaster).length;
+  const currentUser = AccountManager.getCurrentUser();
+  const userRank = currentUser
+    ? categoryFiltered.findIndex(r => r.name.toLowerCase() === currentUser.username.toLowerCase()) + 1
+    : 0;
 
   return (
     <>
@@ -150,13 +204,23 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
                 </p>
               </div>
             </div>
-            <button
-              id="btn-close-leaderboard"
-              onClick={() => { AudioManager.playSound('select'); onClose(); }}
-              className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800/80 transition-colors"
-            >
-              <X className="w-6 h-6" />
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                id="btn-refresh-leaderboard"
+                onClick={() => { AudioManager.playSound('select'); refreshRecords(); }}
+                className="p-2 text-slate-400 hover:text-amber-300 rounded-xl hover:bg-slate-800/80 transition-colors"
+                title="Atualizar Placar Oficial"
+              >
+                <RotateCcw className={`w-5 h-5 ${isLoading ? 'animate-spin text-amber-400' : ''}`} />
+              </button>
+              <button
+                id="btn-close-leaderboard"
+                onClick={() => { AudioManager.playSound('select'); onClose(); }}
+                className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800/80 transition-colors"
+              >
+                <X className="w-6 h-6" />
+              </button>
+            </div>
           </div>
 
           {/* Category Tabs Bar */}
@@ -184,6 +248,43 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
               <Sparkles className="w-4 h-4 text-yellow-400" />
               <span>Speedrun de Cursor / Mestre do Cursor ({cursorCount})</span>
             </button>
+          </div>
+
+          {/* Quick Stats Summary Bar */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 px-6 md:px-8 py-3 bg-slate-950/40 border-b border-slate-800/60">
+            <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl flex items-center gap-3">
+              <Trophy className="w-5 h-5 text-amber-400 flex-shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase font-sans text-slate-500 font-bold">Recorde Líder</div>
+                <div className="text-sm font-mono font-bold text-amber-300 truncate">{categoryFiltered[0]?.timeFormatted || 'Sem recordes'}</div>
+              </div>
+            </div>
+
+            <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl flex items-center gap-3">
+              <Medal className="w-5 h-5 text-cyan-400 flex-shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase font-sans text-slate-500 font-bold">Campeão Nº 1</div>
+                <div className="text-sm font-serif font-bold text-slate-200 truncate">{categoryFiltered[0]?.name || 'Nenhum'}</div>
+              </div>
+            </div>
+
+            <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl flex items-center gap-3">
+              <Flame className="w-5 h-5 text-rose-400 flex-shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase font-sans text-slate-500 font-bold">Total de Corridas</div>
+                <div className="text-sm font-mono font-bold text-slate-200">{categoryFiltered.length}</div>
+              </div>
+            </div>
+
+            <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl flex items-center gap-3">
+              <User className="w-5 h-5 text-yellow-400 flex-shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase font-sans text-slate-500 font-bold">Sua Posição</div>
+                <div className="text-sm font-mono font-bold text-yellow-300 truncate">
+                  {userRank > 0 ? `#${userRank} (${currentUser?.username})` : (currentUser ? 'Não pontuou' : 'Visitante')}
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* Search & Actions Bar */}
@@ -366,15 +467,44 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
 
                       <div className="flex items-center gap-2">
                         <button
-                          onClick={() => {
+                          disabled={loadingVideoId === record.id}
+                          onClick={async () => {
+                            if (loadingVideoId === record.id) return;
                             AudioManager.playSound('select');
-                            setSelectedReplayRecord(record);
+                            
+                            // Try to download the WebM recording from the cloud (or local cache)
+                            setLoadingVideoId(record.id);
+                            try {
+                              const url = await downloadVideoFromCloud(record.id);
+                              if (!url && (!record.replayFrames || record.replayFrames.length === 0)) {
+                                alert('Este registro não possui vídeo ou replay disponível.');
+                                return;
+                              }
+                              setVideoUrlForReplay(url || null);
+                              setSelectedReplayRecord(record);
+                            } finally {
+                              setLoadingVideoId(null);
+                            }
                           }}
-                          className="px-3.5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl font-bold font-serif text-xs uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-[0_0_15px_rgba(245,158,11,0.25)] hover:scale-105"
-                          title="Assistir Replay da Gameplay"
+                          className={`px-3.5 py-2.5 rounded-xl font-bold font-serif text-xs uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-[0_0_15px_rgba(245,158,11,0.25)] ${
+                            loadingVideoId === record.id
+                              ? 'bg-slate-700 text-slate-400 cursor-wait opacity-80'
+                              : record.hasCloudVideo
+                                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 hover:scale-105'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white'
+                          }`}
+                          title={record.hasCloudVideo ? "Assistir Replay da Gameplay (VÍDEO)" : "Ver Replay (Simulação de Frames)"}
                         >
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>Replay</span>
+                          {loadingVideoId === record.id ? (
+                            <RotateCcw className="w-3.5 h-3.5 animate-spin" />
+                          ) : record.hasCloudVideo ? (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Monitor className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {loadingVideoId === record.id ? 'Baixando...' : (record.hasCloudVideo ? 'Vídeo Replay' : 'Replay')}
+                          </span>
                         </button>
 
                         {isAdminAuthenticated && (
@@ -387,11 +517,20 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
                               <Edit3 className="w-4 h-4" />
                             </button>
                             <button
+                              disabled={loadingVideoId === record.id}
                               onClick={() => handleDeleteRecord(record.id)}
-                              className="p-2.5 bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 rounded-xl transition-all"
+                              className={`p-2.5 rounded-xl transition-all ${
+                                loadingVideoId === record.id 
+                                  ? 'bg-slate-700 text-slate-500' 
+                                  : 'bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300'
+                              }`}
                               title="Remover Recorde"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              {loadingVideoId === record.id ? (
+                                <RotateCcw className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-4 h-4" />
+                              )}
                             </button>
                           </div>
                         )}
@@ -424,7 +563,11 @@ export function PantheonLeaderboardModal({ onClose, highlightRecordId }: Pantheo
         {selectedReplayRecord && (
           <PantheonReplayModal
             record={selectedReplayRecord}
-            onClose={() => setSelectedReplayRecord(null)}
+            videoUrl={videoUrlForReplay}
+            onClose={() => {
+              setSelectedReplayRecord(null);
+              setVideoUrlForReplay(null);
+            }}
           />
         )}
       </AnimatePresence>

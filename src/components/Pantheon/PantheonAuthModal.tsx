@@ -5,12 +5,13 @@ import { ShieldCheck, User, Lock, AlertTriangle, Play, Flame, X } from 'lucide-r
 import { AudioManager } from '../../audio/AudioManager';
 
 interface PantheonAuthModalProps {
-  onStartWithAccount: (username: string) => void;
-  onStartAsGuest: () => void;
+  onStartWithAccount?: (username: string) => void;
+  onStartAsGuest?: () => void;
   onClose: () => void;
+  isJustLogin?: boolean;
 }
 
-export function PantheonAuthModal({ onStartWithAccount, onStartAsGuest, onClose }: PantheonAuthModalProps) {
+export function PantheonAuthModal({ onStartWithAccount, onStartAsGuest, onClose, isJustLogin }: PantheonAuthModalProps) {
   const [username, setUsername] = useState(() => AccountManager.getCurrentUser()?.username || '');
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -31,7 +32,11 @@ export function PantheonAuthModal({ onStartWithAccount, onStartAsGuest, onClose 
       setSuccessMsg(res.message);
       AudioManager.playSound('apply');
       setTimeout(() => {
-        onStartWithAccount(username.trim());
+        if (isJustLogin) {
+          onClose();
+        } else if (onStartWithAccount) {
+          onStartWithAccount(username.trim());
+        }
       }, 600);
     }
   };
@@ -63,10 +68,12 @@ export function PantheonAuthModal({ onStartWithAccount, onStartAsGuest, onClose 
         </div>
 
         <h2 className="text-2xl font-serif text-center text-amber-300 uppercase tracking-widest mb-1">
-          Panteão do Vazio
+          {isJustLogin ? 'Identificação' : 'Panteão do Vazio'}
         </h2>
         <p className="text-xs text-center text-slate-400 font-sans mb-6">
-          Identifique-se para salvar seu recorde e competir no placar oficial.
+          {isJustLogin 
+            ? 'Entre ou crie uma conta para salvar recordes e configurações.'
+            : 'Identifique-se para salvar seu recorde e competir no placar oficial.'}
         </p>
 
         {mode === 'login' ? (
@@ -128,18 +135,20 @@ export function PantheonAuthModal({ onStartWithAccount, onStartAsGuest, onClose 
               className="w-full py-3 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-serif font-black text-xs uppercase tracking-widest rounded-xl shadow-[0_0_20px_rgba(245,158,11,0.4)] transition-all flex items-center justify-center gap-2 mt-2"
             >
               <ShieldCheck className="w-4 h-4" />
-              <span>Entrar com Conta &amp; Iniciar</span>
+              <span>{isJustLogin ? 'Entrar na Conta' : 'Entrar com Conta & Iniciar'}</span>
             </button>
 
-            <div className="pt-2 border-t border-slate-800 text-center">
-              <button
-                type="button"
-                onClick={() => { AudioManager.playSound('select'); setMode('guest_warning'); }}
-                className="text-xs text-slate-400 hover:text-amber-300 underline underline-offset-4 transition-all font-sans"
-              >
-                Jogar sem conta (Convidado)
-              </button>
-            </div>
+            {!isJustLogin && (
+              <div className="pt-2 border-t border-slate-800 text-center">
+                <button
+                  type="button"
+                  onClick={() => { AudioManager.playSound('select'); setMode('guest_warning'); }}
+                  className="text-xs text-slate-400 hover:text-amber-300 underline underline-offset-4 transition-all font-sans"
+                >
+                  Jogar sem conta (Convidado)
+                </button>
+              </div>
+            )}
           </form>
         ) : (
           <div className="space-y-4">

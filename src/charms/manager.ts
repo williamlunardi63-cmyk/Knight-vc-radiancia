@@ -13,6 +13,12 @@ class CharmManagerClass {
     this.state = SaveManager.load();
   }
 
+  public reload() {
+    this.state = SaveManager.load();
+    const mods = this.getModifiers();
+    this.listeners.forEach(l => l(this.getState(), mods));
+  }
+
   public getState(): CharmBuildState {
     return { 
       ...this.state,
@@ -198,3 +204,7 @@ class CharmManagerClass {
 }
 
 export const CharmManager = new CharmManagerClass();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('account-changed', () => CharmManager.reload());
+}

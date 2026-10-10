@@ -1,3 +1,4 @@
+import { AccountManager } from './pantheon/AccountManager';
 import { GamepadSettings, DEFAULT_GAMEPAD_SETTINGS } from './gamepadManager';
 
 export interface ControlBindings {
@@ -77,6 +78,9 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
 export interface VideoGraphicsSettings {
   resolutionScale: number; // 0.5 (540p), 0.75 (720p), 1.0 (1080p Nativo), 1.33 (1440p), 2.0 (4K UHD)
   resolutionPreset: '4k' | '1440p' | '1080p' | '900p' | '720p' | '540p' | 'custom';
+  resolutionMode?: 'fullscreen_stretch' | 'fixed_window' | 'responsive_fit'; // Modo de resolução (tela cheia ajustada, janela fixa com resolução exata, etc)
+  customWidth?: number; // Largura customizada real (ex: 1920, 1280, 800, 2560)
+  customHeight?: number; // Altura customizada real (ex: 1080, 720, 600, 1440)
   vsync: boolean; // Sincronização Vertical
   targetFps: number; // 0 = Ilimitado, 30, 60, 120, 144, 240
   displayMode: 'fit' | 'fill' | 'stretch'; // 16:9 Letterbox, Preencher Tela, Esticar
@@ -95,11 +99,15 @@ export interface VideoGraphicsSettings {
   maxOptimization: boolean; // Otimização Máxima (Modo Batata / Ultra Fluido 60+ FPS)
   disableCanvasShadows: boolean; // Desativa sombras pesadas do Canvas (shadowBlur)
   simplifiedBackground: boolean; // Fundo minimalista ultra rápido (sem gradientes múltiplos nem god rays)
+  selectedBackground: 'default' | 'pantheon' | 'atomic' | 'radiance' | 'void' | 'eternal'; // Fundo selecionado
 }
 
 export const DEFAULT_VIDEO_GRAPHICS_SETTINGS: VideoGraphicsSettings = {
   resolutionScale: 1.0,
   resolutionPreset: '1080p',
+  resolutionMode: 'responsive_fit',
+  customWidth: 1600,
+  customHeight: 900,
   vsync: true,
   targetFps: 60,
   displayMode: 'fit',
@@ -118,6 +126,7 @@ export const DEFAULT_VIDEO_GRAPHICS_SETTINGS: VideoGraphicsSettings = {
   maxOptimization: false,
   disableCanvasShadows: false,
   simplifiedBackground: false,
+  selectedBackground: 'default',
 };
 
 export interface SettingsData {
@@ -143,12 +152,28 @@ export const SettingsManager = {
     };
   },
 
+  clearCache() {
+    cachedSettingsData = null;
+  },
+
+  reload() {
+    this.clearCache();
+    const data = this.load();
+    listeners.forEach(fn => {
+      try {
+        fn(data);
+      } catch (e) {}
+    });
+    return data;
+  },
+
   load(): SettingsData {
     if (cachedSettingsData) {
       return cachedSettingsData;
     }
     try {
-      const data = localStorage.getItem('vazio_e_luz_settings');
+      const account = AccountManager.getCurrentAccount();
+      let data = account?.settings ? JSON.stringify(account.settings) : localStorage.getItem('vazio_e_luz_settings');
       if (data) {
         const parsed = JSON.parse(data);
         if (parsed.version === 1) {
@@ -190,6 +215,7 @@ export const SettingsManager = {
     cachedSettingsData = data;
     try {
       localStorage.setItem('vazio_e_luz_settings', JSON.stringify(data));
+      AccountManager.updateUserSettings(data);
       listeners.forEach(fn => {
         try {
           fn(data);
@@ -238,3 +264,7 @@ export const SettingsManager = {
     return { ...this.load().videoGraphics, ...maxOptSettings };
   }
 };
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('account-changed', () => SettingsManager.reload());
+}

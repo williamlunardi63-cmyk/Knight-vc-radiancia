@@ -8,14 +8,18 @@ import { BossSelectionMenu } from './BossSelectionMenu';
 import { SettingsMenu } from './SettingsMenu';
 import { PantheonLeaderboardModal } from './Pantheon/PantheonLeaderboardModal';
 import { PantheonAuthModal } from './Pantheon/PantheonAuthModal';
+import { UpdatesModal } from './UpdatesModal';
 import { AudioManager } from '../audio/AudioManager';
-import { Sparkles, Sliders, Play, Smartphone, Monitor, Maximize, Settings2, Gamepad2, Swords, ChevronRight, Volume2, Keyboard, Download, FolderDown, Flame, Trophy, ShieldCheck } from 'lucide-react';
+import { Sparkles, Sliders, Play, Smartphone, Monitor, Maximize, Settings2, Gamepad2, Swords, ChevronRight, Volume2, Keyboard, Download, FolderDown, Flame, Trophy, ShieldCheck, User, LogOut, Info, Laptop } from 'lucide-react';
+import { downloadGamePackage } from '../utils/gameDownloader';
+import { detectPlatform, PlatformDetection } from '../utils/platformDetection';
 import { CharmManager } from '../charms/manager';
 import { SettingsManager, isTouchDevice } from '../game/settings';
 import { GamepadSystem, ConnectedGamepadInfo } from '../game/gamepadManager';
 import { BossManager } from '../game/boss/BossRegistry';
 import { PantheonManager } from '../game/pantheon/PantheonManager';
 import { AccountManager } from '../game/pantheon/AccountManager';
+import { AchievementsModal } from './Achievements/AchievementsModal';
 
 export function StartScreen({ onStart }: { onStart: () => void; key?: string }) {
   const [showSettings, setShowSettings] = useState(false);
@@ -25,13 +29,30 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
   const [showCharms, setShowCharms] = useState(false);
   const [showBossSelection, setShowBossSelection] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [showUpdates, setShowUpdates] = useState(false);
+  const [showAchievements, setShowAchievements] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [isJustLoginModal, setIsJustLoginModal] = useState(false);
+  const [currentUser, setCurrentUser] = useState(() => AccountManager.getCurrentUser());
   const [equippedCount, setEquippedCount] = useState(CharmManager.getState().equipped.length);
   const [touchEnabled, setTouchEnabled] = useState(SettingsManager.load().touchControls);
   const [detectedGamepads, setDetectedGamepads] = useState<ConnectedGamepadInfo[]>([]);
   const [showControllerPrompt, setShowControllerPrompt] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [platformInfo, setPlatformInfo] = useState<PlatformDetection>(() => detectPlatform());
   const menuButtonsRef = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useEffect(() => {
+    const handlePlatformChange = () => {
+      setPlatformInfo(detectPlatform());
+    };
+    window.addEventListener('platform-changed', handlePlatformChange);
+    window.addEventListener('desktop-framing-applied', handlePlatformChange);
+    return () => {
+      window.removeEventListener('platform-changed', handlePlatformChange);
+      window.removeEventListener('desktop-framing-applied', handlePlatformChange);
+    };
+  }, []);
 
   useEffect(() => {
     let lastDirTime = 0;
@@ -57,7 +78,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
         lastDirTime = now;
         AudioManager.playSound('select');
         setSelectedIndex(prev => {
-          const total = touchEnabled ? 8 : 7;
+          const total = touchEnabled ? 9 : 8;
           if (axisY > 0) return (prev + 1) % total;
           return (prev - 1 + total) % total;
         });
@@ -105,6 +126,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
     if (currentUser) {
       executeStartPantheon(currentUser.username);
     } else {
+      setIsJustLoginModal(false);
       setShowAuthModal(true);
     }
   };
@@ -126,10 +148,18 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
 
   useEffect(() => {
     AudioManager.init();
+    if ((window as any).Achievements) {
+      (window as any).Achievements.onMenuEntered();
+    }
     AudioManager.playMenuMusic();
     const unsub = CharmManager.subscribe((state) => {
       setEquippedCount(state.equipped.length);
     });
+
+    const handleAccountChange = () => {
+      setCurrentUser(AccountManager.getCurrentUser());
+    };
+    window.addEventListener('account-changed', handleAccountChange);
 
     // Check connected gamepads on start
     const gps = GamepadSystem.getConnectedGamepads();
@@ -152,15 +182,49 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
 
     return () => {
       unsub();
+      window.removeEventListener('account-changed', handleAccountChange);
       window.removeEventListener('gamepadconnected', handleGpConnected);
       window.removeEventListener('gamepaddisconnected', handleGpConnected);
     };
   }, []);
 
+  const handleAuthButtonClick = () => {
+    AudioManager.playSound('select');
+    if (currentUser) {
+      AccountManager.setCurrentUser(null);
+    } else {
+      setIsJustLoginModal(true);
+      setShowAuthModal(true);
+    }
+  };
+
   const activeBossName = BossManager.getBossMetadata(BossManager.getActiveBossId()).name;
 
   return (
     <>
+      <div className="absolute top-4 right-4 z-20">
+        <button
+          onClick={handleAuthButtonClick}
+          className="flex items-center gap-2 px-4 py-2 bg-slate-900/80 hover:bg-slate-800 border border-slate-700/60 hover:border-amber-500/50 rounded-full text-sm font-serif transition-all backdrop-blur-sm group shadow-[0_0_15px_rgba(0,0,0,0.5)]"
+        >
+          {currentUser ? (
+            <>
+              <div className="w-6 h-6 rounded-full bg-amber-900/40 border border-amber-500/30 flex items-center justify-center shrink-0">
+                <User className="w-3.5 h-3.5 text-amber-400" />
+              </div>
+              <span className="text-amber-100 font-bold max-w-[120px] truncate">{currentUser.username}</span>
+              <div className="w-px h-4 bg-slate-700 mx-1" />
+              <LogOut className="w-4 h-4 text-slate-400 group-hover:text-red-400 transition-colors" />
+            </>
+          ) : (
+            <>
+              <User className="w-4 h-4 text-slate-400 group-hover:text-amber-400 transition-colors" />
+              <span className="text-slate-300 group-hover:text-amber-100 transition-colors">Entrar</span>
+            </>
+          )}
+        </button>
+      </div>
+
       <motion.div 
         initial={{ opacity: 0, y: 15 }}
         animate={{ opacity: 1, y: 0 }}
@@ -289,7 +353,26 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               Configurações &amp; Dispositivos
             </div>
 
-            <div className={`grid ${isTouchDevice() ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'} gap-2.5 w-full`}>
+            <div className={`grid ${isTouchDevice() ? 'grid-cols-2 sm:grid-cols-7' : 'grid-cols-2 sm:grid-cols-6'} gap-2.5 w-full`}>
+              {/* Conquistas */}
+              <button 
+                onClick={() => setShowAchievements(true)}
+                className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-amber-500/40 bg-amber-950/20 hover:bg-amber-950/40 hover:border-amber-400 text-amber-300 hover:text-amber-100 transition-all duration-200`}
+              >
+                <Trophy className="w-4 h-4 mb-1.5 text-amber-400" />
+                <span>Conquistas</span>
+              </button>
+
+              {/* Updates / News */}
+              <button 
+                ref={el => menuButtonsRef.current[10] = el}
+                onClick={() => setShowUpdates(true)}
+                className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-blue-500/40 bg-blue-950/20 hover:bg-blue-950/40 hover:border-blue-400 text-blue-300 hover:text-blue-100 transition-all duration-200 ${selectedIndex === 10 ? 'ring-2 ring-blue-400 bg-blue-900/50 text-white' : ''}`}
+              >
+                <Info className="w-4 h-4 mb-1.5 text-blue-400" />
+                <span>Novidades</span>
+              </button>
+
               {/* Settings (Audio, Video, Graphics, Effects) */}
               <button 
                 ref={el => menuButtonsRef.current[3] = el}
@@ -320,11 +403,27 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
                 <span>Controle</span>
               </button>
 
-              {/* Fullscreen */}
+              {/* Download Game (Shortcut: AA DD 22) */}
               <button 
                 ref={el => menuButtonsRef.current[6] = el}
+                onClick={async () => {
+                  AudioManager.playSound('apply');
+                  const res = await downloadGamePackage();
+                  window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
+                }}
+                className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-amber-500/50 bg-gradient-to-b from-amber-950/30 to-slate-950 hover:bg-amber-950/50 hover:border-amber-400 text-amber-300 hover:text-amber-100 transition-all duration-200 shadow-[0_0_15px_rgba(245,158,11,0.15)] ${selectedIndex === 6 ? 'ring-2 ring-amber-400 bg-amber-900/50 text-white' : ''}`}
+                title="Baixar jogo completo para PC (Atalho no teclado: AA DD 22)"
+              >
+                <Download className="w-4 h-4 mb-1 text-amber-400 animate-pulse" />
+                <span className="font-bold">Baixar Jogo</span>
+                <span className="text-[9px] text-amber-400/90 font-mono tracking-tight mt-0.5">Atalho: AA DD 22</span>
+              </button>
+
+              {/* Fullscreen */}
+              <button 
+                ref={el => menuButtonsRef.current[7] = el}
                 onClick={requestFullscreen}
-                className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-slate-800 bg-slate-950/50 hover:bg-slate-900 hover:border-slate-700 text-slate-400 hover:text-slate-200 transition-all duration-200 ${selectedIndex === 6 ? 'ring-2 ring-cyan-400 bg-slate-800 text-white' : ''}`}
+                className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-slate-800 bg-slate-950/50 hover:bg-slate-900 hover:border-slate-700 text-slate-400 hover:text-slate-200 transition-all duration-200 ${selectedIndex === 7 ? 'ring-2 ring-cyan-400 bg-slate-800 text-white' : ''}`}
               >
                 <Maximize className="w-4 h-4 mb-1.5 text-slate-400" />
                 <span>Tela Cheia</span>
@@ -333,9 +432,9 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               {/* Touch Controls - Only shown on mobile/touch devices */}
               {isTouchDevice() && (
                 <button 
-                  ref={el => menuButtonsRef.current[7] = el}
+                  ref={el => menuButtonsRef.current[8] = el}
                   onClick={toggleTouchControls}
-                  className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border transition-all duration-200 ${touchEnabled ? 'border-emerald-600/40 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40' : 'border-slate-800 bg-slate-950/50 text-slate-400 hover:bg-slate-900 hover:border-slate-700 hover:text-slate-200'} ${selectedIndex === 7 ? 'ring-2 ring-cyan-400 bg-slate-800' : ''}`}
+                  className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border transition-all duration-200 ${touchEnabled ? 'border-emerald-600/40 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40' : 'border-slate-800 bg-slate-950/50 text-slate-400 hover:bg-slate-900 hover:border-slate-700 hover:text-slate-200'} ${selectedIndex === 8 ? 'ring-2 ring-cyan-400 bg-slate-800' : ''}`}
                 >
                   {touchEnabled ? <Smartphone className="w-4 h-4 mb-1.5 text-emerald-400" /> : <Monitor className="w-4 h-4 mb-1.5 text-slate-400" />}
                   <span>Touch: {touchEnabled ? 'ATIVO' : 'DESLIGADO'}</span>
@@ -460,8 +559,21 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
       </AnimatePresence>
 
       <AnimatePresence>
+        {showUpdates && (
+          <UpdatesModal onClose={() => setShowUpdates(false)} />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showAchievements && (
+          <AchievementsModal onClose={() => setShowAchievements(false)} />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {showAuthModal && (
           <PantheonAuthModal
+            isJustLogin={isJustLoginModal}
             onStartWithAccount={(username) => executeStartPantheon(username)}
             onStartAsGuest={() => executeStartPantheon()}
             onClose={() => setShowAuthModal(false)}
