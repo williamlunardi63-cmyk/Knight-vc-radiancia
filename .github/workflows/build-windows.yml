@@ -1,0 +1,68 @@
+name: Build Windows EXE Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Electron packager tools
+        run: npm install --no-save --no-audit --no-fund electron@33.4.11 electron-builder@25.1.8
+
+      - name: Build web bundle for offline desktop
+        env:
+          ELECTRON_BUILD: "true"
+        run: npm run build
+
+      - name: Package Windows EXE (Portable + Setup)
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Upload EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vazio-e-Luz-Windows-EXE
+          path: |
+            release/Vazio-e-Luz-Windows-Portable.exe
+            release/Vazio-e-Luz-Windows-Setup.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('windows-v{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('Vazio e Luz {0} (Windows)', github.ref_name) || format('Vazio e Luz Windows Build #{0}', github.run_number) }}
+          body: |
+            Build automático para Windows (100% offline, sem navegador).
+
+            - **Vazio-e-Luz-Windows-Portable.exe**: Execute direto, sem instalar nada.
+            - **Vazio-e-Luz-Windows-Setup.exe**: Instalador opcional com atalho na Área de Trabalho e Menu Iniciar.
+
+            Atalhos úteis no PC: `F11` ou `Alt+Enter` alterna Tela Cheia, `Tab` abre Amuletos e `Esc` pausa.
+          files: |
+            release/Vazio-e-Luz-Windows-Portable.exe
+            release/Vazio-e-Luz-Windows-Setup.exe
+          make_latest: "true"
+          draft: false
+          prerelease: false

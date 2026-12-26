@@ -102,8 +102,9 @@ export function detectPlatform(): PlatformDetection {
 
   // 3. Detecção de Electron (Base de Nativefier e Apps Desktop)
   const hasElectronUA = /electron/i.test(ua);
+  const hasElectronBridge = window.desktopAPI?.isElectron === true;
   const hasElectronProcess = (window as any).process?.versions?.electron !== undefined || (window as any).process?.type !== undefined;
-  const isElectron = forcedPlatform === 'electron' || hasElectronUA || hasElectronProcess;
+  const isElectron = forcedPlatform === 'electron' || hasElectronBridge || hasElectronUA || hasElectronProcess;
 
   // 4. Detecção de modo Standalone / Desktop App (PWA instalado no Windows/Mac/Linux ou janela dedicada)
   const isStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;

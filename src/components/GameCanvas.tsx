@@ -1,26 +1,26 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, Suspense } from 'react';
 import { GameEngine, GameState } from '../game/engine';
 import { GameUI } from './GameUI';
-import { ControlsMenu } from './ControlsMenu';
-import { GamepadMenu } from './GamepadMenu';
-import { SettingsMenu } from './SettingsMenu';
-import { CharmMenu } from './Charms/CharmMenu';
-import { AbilitiesMenu } from './AbilitiesMenu';
-import { MobileControls } from './MobileControls';
-import { PantheonTimer } from './Pantheon/PantheonTimer';
-import { PantheonVictoryModal } from './Pantheon/PantheonVictoryModal';
-import { PantheonLeaderboardModal } from './Pantheon/PantheonLeaderboardModal';
-import { PantheonTransitionBanner } from './Pantheon/PantheonTransitionBanner';
-import { PantheonDefeatModal } from './Pantheon/PantheonDefeatModal';
 import { PantheonManager } from '../game/pantheon/PantheonManager';
-import { ReplayFrame } from '../game/pantheon/PantheonLeaderboard';
-import { VideoRecorder } from '../utils/videoRecorder';
+import type { ReplayFrame } from '../game/pantheon/PantheonLeaderboard';
 import { BossManager, BossMetadata } from '../game/boss/BossRegistry';
+import { createBossEncounterAsync } from '../game/boss/BossFactory';
 import { motion, AnimatePresence } from 'motion/react';
 import { AudioManager } from '../audio/AudioManager';
-import { downloadGamePackage } from '../utils/gameDownloader';
-import { Sparkles, Sliders, Play, Zap, Maximize, Settings, Trophy, Home, Keyboard, LogOut, Download } from 'lucide-react';
-import { SettingsManager } from '../game/settings';
+import { Trophy, Volume2, VolumeX } from 'lucide-react';
+import { SettingsManager, AudioSettings } from '../game/settings';
+
+const ControlsMenu = React.lazy(() => import('./ControlsMenu').then(m => ({ default: m.ControlsMenu })));
+const GamepadMenu = React.lazy(() => import('./GamepadMenu').then(m => ({ default: m.GamepadMenu })));
+const SettingsMenu = React.lazy(() => import('./SettingsMenu').then(m => ({ default: m.SettingsMenu })));
+const CharmMenu = React.lazy(() => import('./Charms/CharmMenu').then(m => ({ default: m.CharmMenu })));
+const AbilitiesMenu = React.lazy(() => import('./AbilitiesMenu').then(m => ({ default: m.AbilitiesMenu })));
+const MobileControls = React.lazy(() => import('./MobileControls').then(m => ({ default: m.MobileControls })));
+const PantheonTimer = React.lazy(() => import('./Pantheon/PantheonTimer').then(m => ({ default: m.PantheonTimer })));
+const PantheonVictoryModal = React.lazy(() => import('./Pantheon/PantheonVictoryModal').then(m => ({ default: m.PantheonVictoryModal })));
+const PantheonLeaderboardModal = React.lazy(() => import('./Pantheon/PantheonLeaderboardModal').then(m => ({ default: m.PantheonLeaderboardModal })));
+const PantheonTransitionBanner = React.lazy(() => import('./Pantheon/PantheonTransitionBanner').then(m => ({ default: m.PantheonTransitionBanner })));
+const PantheonDefeatModal = React.lazy(() => import('./Pantheon/PantheonDefeatModal').then(m => ({ default: m.PantheonDefeatModal })));
 
 interface GameCanvasProps {
   onGameOver: () => void;
@@ -54,8 +54,9 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
   const sequenceState = useRef<number>(0);
   const cursorCodeState = useRef<number>(0);
   const [cursorCodeNotification, setCursorCodeNotification] = useState<string | null>(null);
-  const videoRecorderRef = useRef<VideoRecorder | null>(null);
+  const videoRecorderRef = useRef<any>(null);
   const isRecordingRef = useRef(false);
+  const [isLoadingEncounter, setIsLoadingEncounter] = useState(true);
   const touchEnabled = SettingsManager.load().touchControls;
 
   // Pantheon State
@@ -81,11 +82,17 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
   } | null>(null);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [highlightRecordId, setHighlightRecordId] = useState<string | null>(null);
+  const [soloVictoryInfo, setSoloVictoryInfo] = useState<{
+    bossName: string;
+    bossTitle: string;
+  } | null>(null);
+  const [audioPrefs, setAudioPrefs] = useState<AudioSettings>(() => SettingsManager.load().audio);
 
   useEffect(() => {
     const unsub = SettingsManager.subscribe((s) => {
       setShowFps(s.videoGraphics?.showFps ?? false);
       setDisplayMode(s.videoGraphics?.displayMode ?? 'fit');
+      setAudioPrefs(s.audio);
       const vg = s.videoGraphics;
       const targetW = vg?.customWidth || Math.round(1600 * (vg?.resolutionScale ?? 1.0));
       const targetH = vg?.customHeight || Math.round(900 * (vg?.resolutionScale ?? 1.0));
@@ -135,113 +142,144 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
     };
   }, []);
 
-  // Initialize or re-initialize game engine for current boss
+  // Initialize or re-initialize game engine asynchronously for ONLY the active boss
   useEffect(() => {
     if (!canvasRef.current) return;
-    
+
+    let isCancelled = false;
+    let localEngine: GameEngine | null = null;
+    setIsLoadingEncounter(true);
+
     AudioManager.init();
     const activeBossId = BossManager.getActiveBossId();
     AudioManager.playBossMusic(activeBossId, 'PHASE_1');
 
     let isFinished = false;
 
-    // Strict Anti-Cheat check for Pantheon mode
-    if (PantheonManager.isActive()) {
-      PantheonManager.disableAllCheatsAndCodes();
-      
-      // Start Video Recording at the beginning of the Pantheon (battleIndex 0)
-      if (battleIndex === 0 && !isRecordingRef.current) {
-        const audioStream = AudioManager.getAudioStream();
-        videoRecorderRef.current = new VideoRecorder(canvasRef.current!, audioStream);
-        videoRecorderRef.current.start();
-        isRecordingRef.current = true;
-        console.log("Pantheon recording started (Master)");
-      }
-    }
+    const initEncounter = async () => {
+      // Strict Anti-Cheat check for Pantheon mode
+      if (PantheonManager.isActive()) {
+        PantheonManager.disableAllCheatsAndCodes();
 
-    const engine = new GameEngine(canvasRef.current!, (state) => {
-      setGameState({ ...state });
-
-      if (state.isGameOver && !isFinished) {
-        isFinished = true;
-        if (PantheonManager.isActive()) {
-          // Cancel recording on death
-          if (videoRecorderRef.current) {
-            videoRecorderRef.current.cancel();
-            videoRecorderRef.current = null;
-            isRecordingRef.current = false;
-          }
-
-          const bossMeta = BossManager.getBossMetadata(BossManager.getActiveBossId());
-          const bIndex = PantheonManager.getCurrentBossIndex() + 1;
-          const totalB = PantheonManager.getTotalBosses();
-          const elapsed = PantheonManager.getFormattedTime();
-          PantheonManager.failPantheon();
-          setTimeout(() => {
-            setDefeatInfo({
-              defeatedByBoss: bossMeta,
-              bossIndex: bIndex,
-              totalBosses: totalB,
-              elapsedTimeFormatted: elapsed
-            });
-          }, 600);
-          return;
+        // Start Video Recording at the beginning of the Pantheon (battleIndex 0)
+        if (battleIndex === 0 && !isRecordingRef.current && canvasRef.current) {
+          const { VideoRecorder } = await import('../utils/videoRecorder');
+          if (isCancelled || !canvasRef.current) return;
+          const audioStream = AudioManager.getAudioStream();
+          videoRecorderRef.current = new VideoRecorder(canvasRef.current, audioStream);
+          videoRecorderRef.current.start();
+          isRecordingRef.current = true;
         }
-        setTimeout(onGameOver, 1000);
       }
 
-      if (state.isVictory && !isFinished) {
-        isFinished = true;
-        if (PantheonManager.isActive()) {
-          const currentMeta = BossManager.getBossMetadata(BossManager.getActiveBossId());
-          const defeatedName = currentMeta.name;
-          const currentIdx = PantheonManager.getCurrentBossIndex() + 1;
-          const totalBosses = PantheonManager.getTotalBosses();
-          const timeFormatted = PantheonManager.getFormattedTime();
+      const encounter = await createBossEncounterAsync(activeBossId, false);
+      if (isCancelled || !canvasRef.current) {
+        try { encounter.boss.destroy(); } catch (e) {}
+        try { encounter.arena.destroy?.(); } catch (e) {}
+        return;
+      }
 
-          const next = PantheonManager.advanceToNextBoss();
-          if (next.hasNext && next.nextBossId) {
-            const nextMeta = BossManager.getBossMetadata(next.nextBossId);
-            setTransitionInfo({
-              defeatedBossName: defeatedName,
-              nextBossMetadata: nextMeta,
-              currentBossIndex: currentIdx,
-              totalBosses,
-              timeFormatted
-            });
-          } else {
-            // Conquered Pantheon of the Void!
+      const engine = new GameEngine(canvasRef.current, (state) => {
+        setGameState(state);
+
+        if (state.isGameOver && !isFinished) {
+          isFinished = true;
+          if (PantheonManager.isActive()) {
+            // Cancel recording on death
             if (videoRecorderRef.current) {
-              videoRecorderRef.current.stop().then(blob => {
-                const url = blob ? URL.createObjectURL(blob) : undefined;
+              videoRecorderRef.current.cancel();
+              videoRecorderRef.current = null;
+              isRecordingRef.current = false;
+            }
+
+            const bossMeta = BossManager.getBossMetadata(BossManager.getActiveBossId());
+            const bIndex = PantheonManager.getCurrentBossIndex() + 1;
+            const totalB = PantheonManager.getTotalBosses();
+            const elapsed = PantheonManager.getFormattedTime();
+            PantheonManager.failPantheon();
+            setTimeout(() => {
+              setDefeatInfo({
+                defeatedByBoss: bossMeta,
+                bossIndex: bIndex,
+                totalBosses: totalB,
+                elapsedTimeFormatted: elapsed
+              });
+            }, 600);
+            return;
+          }
+          setTimeout(onGameOver, 1000);
+        }
+
+        if (state.isVictory && !isFinished) {
+          isFinished = true;
+          if (PantheonManager.isActive()) {
+            const currentMeta = BossManager.getBossMetadata(BossManager.getActiveBossId());
+            const defeatedName = currentMeta.name;
+            const currentIdx = PantheonManager.getCurrentBossIndex() + 1;
+            const totalBosses = PantheonManager.getTotalBosses();
+            const timeFormatted = PantheonManager.getFormattedTime();
+
+            const next = PantheonManager.advanceToNextBoss();
+            if (next.hasNext && next.nextBossId) {
+              const nextMeta = BossManager.getBossMetadata(next.nextBossId);
+              setTransitionInfo({
+                defeatedBossName: defeatedName,
+                nextBossMetadata: nextMeta,
+                currentBossIndex: currentIdx,
+                totalBosses,
+                timeFormatted
+              });
+            } else {
+              // Conquered Pantheon of the Void!
+              if (videoRecorderRef.current) {
+                videoRecorderRef.current.stop().then((blob: Blob | null) => {
+                  const url = blob ? URL.createObjectURL(blob) : undefined;
+                  setVictoryInfo({
+                    finalTimeMs: next.finalTimeMs || 0,
+                    finalTimeFormatted: next.finalTimeFormatted || timeFormatted,
+                    replayFrames: next.replayFrames || [],
+                    videoBlobUrl: url
+                  });
+                  videoRecorderRef.current = null;
+                  isRecordingRef.current = false;
+                });
+              } else {
                 setVictoryInfo({
                   finalTimeMs: next.finalTimeMs || 0,
                   finalTimeFormatted: next.finalTimeFormatted || timeFormatted,
                   replayFrames: next.replayFrames || [],
-                  videoBlobUrl: url
                 });
-                videoRecorderRef.current = null;
-                isRecordingRef.current = false;
-              });
-            } else {
-              setVictoryInfo({
-                finalTimeMs: next.finalTimeMs || 0,
-                finalTimeFormatted: next.finalTimeFormatted || timeFormatted,
-                replayFrames: next.replayFrames || [],
-              });
+              }
             }
+          } else {
+            const currentMeta = BossManager.getBossMetadata(BossManager.getActiveBossId());
+            AudioManager.stopMusic();
+            AudioManager.playVictoryFanfare();
+            setSoloVictoryInfo({
+              bossName: currentMeta.name,
+              bossTitle: state.bossTitle || 'Chefe Derrotado'
+            });
           }
-        } else {
-          setTimeout(onVictory, 1500);
         }
-      }
+      }, encounter);
+
+      localEngine = engine;
+      engineRef.current = engine;
+      setIsLoadingEncounter(false);
+      engine.start();
+    };
+
+    initEncounter().catch((err) => {
+      console.error('Failed to load boss encounter:', err);
+      setIsLoadingEncounter(false);
     });
 
-    engineRef.current = engine;
-    engine.start();
-    
     return () => {
-      engine.destroy();
+      isCancelled = true;
+      if (localEngine) {
+        localEngine.destroy();
+        localEngine = null;
+      }
       engineRef.current = null;
       AudioManager.stopMusic();
     };
@@ -323,7 +361,7 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
         } else if (!showAtomicConfirm) {
           setIsPaused(p => !p);
         }
-      } else if (e.code === 'KeyC' || e.code === 'Tab') {
+      } else if (e.code === 'Tab') {
         e.preventDefault();
         setShowCharms(c => !c);
       } else if (e.code === 'KeyP') {
@@ -370,13 +408,24 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
         style={{ imageRendering: 'pixelated' }}
         onContextMenu={(e) => e.preventDefault()}
       />
-      {touchEnabled && <MobileControls />}
+      {isLoadingEncounter && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#020617] text-amber-200/80 font-serif text-sm tracking-[0.25em] uppercase select-none">
+          Invocando Arena &amp; Chefe...
+        </div>
+      )}
+      {touchEnabled && (
+        <Suspense fallback={null}>
+          <MobileControls />
+        </Suspense>
+      )}
       {gameState && <GameUI state={gameState} />}
 
       {/* Global Pantheon Timer Overlay - Centered at Top */}
       {PantheonManager.isActive() && !gameState?.isGameOver && !gameState?.isVictory && (
         <div className="absolute top-8 right-1/2 translate-x-1/2 z-30 pointer-events-none drop-shadow-lg">
-          <PantheonTimer />
+          <Suspense fallback={null}>
+            <PantheonTimer />
+          </Suspense>
         </div>
       )}
 
@@ -388,7 +437,7 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
               AudioManager.playSound('select');
               setShowLeaderboard(true);
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-amber-300 bg-slate-950/80 hover:bg-slate-900 border border-amber-500/50 hover:border-amber-400 rounded-full backdrop-blur-sm transition-all shadow-md"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-amber-300 bg-slate-950/90 hover:bg-slate-900 border border-amber-500/50 hover:border-amber-400 rounded-full transition-colors shadow-md"
             title="Placar de Líderes"
           >
             <Trophy className="w-3.5 h-3.5 text-amber-400" />
@@ -401,7 +450,7 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
             AudioManager.playSound('select');
             setIsPaused(p => !p);
           }}
-          className="px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-slate-300 bg-slate-950/70 hover:bg-slate-900 border border-slate-700 hover:border-slate-500 rounded-full backdrop-blur-sm transition-all shadow-md"
+          className="px-3 py-1.5 text-xs font-serif tracking-wider uppercase text-slate-300 bg-slate-950/88 hover:bg-slate-900 border border-slate-700 hover:border-slate-500 rounded-full transition-colors shadow-md"
           title="Pausar [Esc]"
         >
           <span>Pausa</span>
@@ -410,7 +459,7 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
       
       {/* FPS Display Overlay */}
       {showFps && (
-        <div className="absolute top-4 right-32 z-30 bg-slate-950/80 border border-slate-800 text-amber-300 font-mono text-xs px-2.5 py-1 rounded backdrop-blur-sm pointer-events-none select-none shadow-md">
+        <div className="absolute top-4 right-32 z-30 bg-slate-950/90 border border-slate-800 text-amber-300 font-mono text-xs px-2.5 py-1 rounded pointer-events-none select-none shadow-md">
           {fps} FPS
         </div>
       )}
@@ -446,12 +495,12 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
               <div className="w-48 h-px bg-gradient-to-r from-transparent via-slate-700/50 to-transparent my-2" />
 
               <PauseMenuButton 
-                label="Amuletos" 
+                label="Amuletos (Tab)" 
                 onClick={() => setShowCharms(true)} 
               />
               
               <PauseMenuButton 
-                label="Ajustes de Vídeo" 
+                label="Configurações" 
                 onClick={() => setShowOptionsMenu(true)} 
               />
 
@@ -466,18 +515,59 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
               />
 
               <PauseMenuButton 
-                label="Tela Cheia" 
+                label="Tela Cheia (F11)" 
                 onClick={requestFullscreen} 
               />
 
-              <PauseMenuButton 
-                label="Baixar Jogo para PC (Atalho: AA DD 22)" 
-                onClick={async () => {
-                  AudioManager.playSound('apply');
-                  const res = await downloadGamePackage();
-                  window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
-                }} 
-              />
+              {!window.desktopAPI?.isElectron && (
+                <PauseMenuButton 
+                  label="Baixar Jogo para PC (Atalho: AA DD 22)" 
+                  onClick={async () => {
+                    AudioManager.playSound('apply');
+                    const { downloadGamePackage } = await import('../utils/gameDownloader');
+                    const res = await downloadGamePackage();
+                    window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
+                  }} 
+                />
+              )}
+
+              {/* Quick Volume Control right inside Pause Menu */}
+              <div className="w-full max-w-xs mt-3 px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-800/90 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    SettingsManager.updateAudio({ muted: !audioPrefs.muted });
+                  }}
+                  className="text-slate-300 hover:text-amber-300 transition-colors shrink-0"
+                  title={audioPrefs.muted ? 'Desmutar Áudio' : 'Silenciar Áudio'}
+                >
+                  {audioPrefs.muted ? (
+                    <VolumeX className="w-5 h-5 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-5 h-5 text-amber-400" />
+                  )}
+                </button>
+                <div className="flex-1 flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[10px] font-sans uppercase tracking-wider text-slate-400">
+                    <span>Volume Geral</span>
+                    <span className="font-mono text-amber-300">
+                      {audioPrefs.muted ? 'MUDO' : `${Math.round(audioPrefs.masterVolume * 100)}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    disabled={audioPrefs.muted}
+                    value={audioPrefs.masterVolume}
+                    onChange={(e) => {
+                      SettingsManager.updateAudio({ masterVolume: parseFloat(e.target.value) });
+                    }}
+                    className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-400 disabled:opacity-40"
+                  />
+                </div>
+              </div>
 
               <div className="w-48 h-px bg-gradient-to-r from-transparent via-slate-700/50 to-transparent my-2" />
 
@@ -486,6 +576,14 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
                 onClick={onBackToMenu}
                 danger
               />
+
+              {window.desktopAPI?.isElectron && (
+                <PauseMenuButton 
+                  label="Fechar Jogo (Área de Trabalho)" 
+                  onClick={() => window.desktopAPI?.quitApp()}
+                  danger
+                />
+              )}
             </div>
             
             {/* Bottom Flourish */}
@@ -499,28 +597,22 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
       </AnimatePresence>
 
       {/* Settings Options (Video/Audio/Graphics) Modal */}
-      <AnimatePresence>
+      <Suspense fallback={null}>
         {showOptionsMenu && (
           <SettingsMenu onClose={() => setShowOptionsMenu(false)} />
         )}
-      </AnimatePresence>
 
-      {/* Gamepad / Controller Settings Modal */}
-      <AnimatePresence>
+        {/* Gamepad / Controller Settings Modal */}
         {showGamepadMenu && (
           <GamepadMenu onClose={() => setShowGamepadMenu(false)} />
         )}
-      </AnimatePresence>
 
-      {/* Native Abilities Modal */}
-      <AnimatePresence>
+        {/* Native Abilities Modal */}
         {showAbilities && (
           <AbilitiesMenu onClose={() => setShowAbilities(false)} />
         )}
-      </AnimatePresence>
 
-      {/* Charm Menu Modal */}
-      <AnimatePresence>
+        {/* Charm Menu Modal */}
         {showCharms && (
           <CharmMenu 
             onClose={() => {
@@ -532,17 +624,13 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
             inGame={true} 
           />
         )}
-      </AnimatePresence>
 
-      {/* Controls Settings Modal */}
-      <AnimatePresence>
+        {/* Controls Settings Modal */}
         {showSettings && (
           <ControlsMenu onClose={() => { setShowSettings(false); }} />
         )}
-      </AnimatePresence>
 
-      {/* Pantheon Boss Transition Banner */}
-      <AnimatePresence>
+        {/* Pantheon Boss Transition Banner */}
         {transitionInfo && (
           <PantheonTransitionBanner
             defeatedBossName={transitionInfo.defeatedBossName}
@@ -553,10 +641,8 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
             onContinue={handleContinueNextBoss}
           />
         )}
-      </AnimatePresence>
 
-      {/* Pantheon Victory Name Input Registration Modal */}
-      <AnimatePresence>
+        {/* Pantheon Victory Name Input Registration Modal */}
         {victoryInfo && (
           <PantheonVictoryModal
             finalTimeMs={victoryInfo.finalTimeMs}
@@ -574,10 +660,8 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
             }}
           />
         )}
-      </AnimatePresence>
 
-      {/* Pantheon Leaderboard Modal */}
-      <AnimatePresence>
+        {/* Pantheon Leaderboard Modal */}
         {showLeaderboard && (
           <PantheonLeaderboardModal
             highlightRecordId={highlightRecordId}
@@ -589,10 +673,8 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
             }}
           />
         )}
-      </AnimatePresence>
 
-      {/* Pantheon Defeat Modal */}
-      <AnimatePresence>
+        {/* Pantheon Defeat Modal */}
         {defeatInfo && (
           <PantheonDefeatModal
             defeatedByBoss={defeatInfo.defeatedByBoss}
@@ -611,7 +693,7 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
             }}
           />
         )}
-      </AnimatePresence>
+      </Suspense>
 
       {/* Secret Code 44552 Floating Toast Alert */}
       <AnimatePresence>
@@ -664,6 +746,86 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
                 Não
               </button>
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Hollow Knight-Style Dramatic Boss Victory Celebration */}
+      <AnimatePresence>
+        {soloVictoryInfo && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.45 }}
+            className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/55 backdrop-blur-[2px] overflow-hidden select-none"
+          >
+            {/* Initial Radiant Flash Burst */}
+            <motion.div
+              initial={{ opacity: 0.95 }}
+              animate={{ opacity: 0 }}
+              transition={{ duration: 1.15, ease: 'easeOut' }}
+              className="absolute inset-0 bg-gradient-to-b from-amber-100 via-white to-amber-200 pointer-events-none"
+            />
+
+            {/* Expanding Golden Shockwave Halo */}
+            <motion.div
+              initial={{ scale: 0.2, opacity: 0.9 }}
+              animate={{ scale: 3.4, opacity: 0 }}
+              transition={{ duration: 1.6, ease: 'easeOut' }}
+              className="absolute w-72 h-72 rounded-full border-4 border-amber-300 shadow-[0_0_60px_rgba(251,191,36,0.9)] pointer-events-none"
+            />
+            <motion.div
+              initial={{ scale: 0.15, opacity: 0.8 }}
+              animate={{ scale: 2.5, opacity: 0 }}
+              transition={{ duration: 1.9, delay: 0.15, ease: 'easeOut' }}
+              className="absolute w-72 h-72 rounded-full border-2 border-white/80 pointer-events-none"
+            />
+
+            {/* Victory Crest & Title */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.88, y: 18 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ duration: 0.75, delay: 0.22, ease: 'easeOut' }}
+              className="relative z-10 flex flex-col items-center text-center px-6"
+            >
+              <div className="flex items-center gap-4 mb-4">
+                <div className="w-20 md:w-32 h-px bg-gradient-to-r from-transparent via-amber-300 to-amber-100" />
+                <div className="w-3.5 h-3.5 rotate-45 border-2 border-amber-200 bg-amber-400/80 shadow-[0_0_18px_rgba(251,191,36,0.9)]" />
+                <div className="w-20 md:w-32 h-px bg-gradient-to-l from-transparent via-amber-300 to-amber-100" />
+              </div>
+
+              <p className="text-xs md:text-sm font-sans uppercase tracking-[0.45em] text-amber-200/90 mb-2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+                Oponente Derrotado
+              </p>
+
+              <h1 className="text-5xl md:text-7xl font-serif font-bold tracking-[0.28em] uppercase text-white drop-shadow-[0_0_32px_rgba(251,191,36,0.75)] mb-3">
+                Vitória
+              </h1>
+
+              <h2 className="text-xl md:text-3xl font-serif tracking-[0.18em] uppercase text-amber-300 drop-shadow-[0_2px_16px_rgba(0,0,0,0.95)]">
+                {soloVictoryInfo.bossName}
+              </h2>
+
+              <div className="flex items-center gap-4 mt-4 mb-10">
+                <div className="w-16 md:w-28 h-px bg-gradient-to-r from-transparent via-amber-300/80 to-amber-100/80" />
+                <div className="w-2.5 h-2.5 rotate-45 border border-amber-200" />
+                <div className="w-16 md:w-28 h-px bg-gradient-to-l from-transparent via-amber-300/80 to-amber-100/80" />
+              </div>
+
+              <motion.button
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 1.0, duration: 0.45 }}
+                onClick={() => {
+                  AudioManager.playSound('select');
+                  setSoloVictoryInfo(null);
+                  onBackToMenu();
+                }}
+                className="px-10 py-3.5 rounded-full bg-amber-400/95 hover:bg-amber-300 text-slate-950 font-serif font-bold text-sm md:text-base uppercase tracking-[0.25em] shadow-[0_0_28px_rgba(251,191,36,0.55)] transition-all hover:scale-105 cursor-pointer"
+              >
+                Continuar
+              </motion.button>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

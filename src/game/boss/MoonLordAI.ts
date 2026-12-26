@@ -1,7 +1,18 @@
-import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
+import { GAME_WIDTH, GAME_HEIGHT, POGO_BOUNCE } from '../constants';
 import { BossPhase, BossAttackType } from './types';
-import { BeamBurstRay, RadialSword, HomingOrb, BigBeamLaser, Particle } from './Projectiles';
+import { Particle } from './Projectiles';
 import { AudioManager } from '../../audio/AudioManager';
+import { BaseBoss } from './BaseBoss';
+import { BossHudMetadata, Rect, rectsIntersect } from './BossShared';
+import { renderMoonLordBoss } from './renderers/MoonLordRenderer';
+import { DamageSystem } from '../damage/DamageSystem';
+import { drawAdditiveGlow, drawLayeredBeam, isLowFxMode } from '../graphics/GlowCache';
+
+const MOON_DREAM_QUOTES = [
+  '...O Vazio sussurra verdades esquecidas...',
+  '...Olhos ancestrais vigiam além do véu lunar...',
+  '...A maré cósmica consome até a luz mais antiga...'
+];
 
 export class MoonLeechClot {
   x: number;
@@ -27,7 +38,6 @@ export class MoonLeechClot {
     const dist = Math.hypot(dx, dy);
 
     if (dist < 30) {
-      // Reached Moon Lord mouth -> Clot is absorbed and heals the boss
       return false;
     }
 
@@ -38,25 +48,38 @@ export class MoonLeechClot {
 
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     const drawY = this.y - camY;
-    ctx.save();
-    ctx.shadowColor = '#f43f5e';
-    ctx.shadowBlur = 14;
-
-    // Fleshy red/crimson clot with cyan pulsating aura
     const pulse = 1 + Math.sin(this.pulseTimer) * 0.2;
+    const r = this.radius * pulse;
+
+    if (!isLowFxMode()) {
+      drawAdditiveGlow(ctx, this.x, drawY, r * 2.4, '#f43f5e', 0.55);
+    }
+
+    ctx.save();
+    ctx.fillStyle = '#4c0519';
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, r, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.fillStyle = '#be123c';
     ctx.beginPath();
-    ctx.arc(this.x, drawY, this.radius * pulse, 0, Math.PI * 2);
+    ctx.arc(this.x - 1, drawY - 1, r * 0.72, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.strokeStyle = '#00f5d4';
     ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Inner bright core
     ctx.fillStyle = '#fda4af';
     ctx.beginPath();
-    ctx.arc(this.x - 2, drawY - 2, this.radius * 0.45 * pulse, 0, Math.PI * 2);
+    ctx.arc(this.x - 2, drawY - 2, r * 0.38, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(this.x - 3, drawY - 3, r * 0.16, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
@@ -68,7 +91,7 @@ export class PhantasmalEyeProjectile {
   y: number;
   vx: number;
   vy: number;
-  speed: number = 380;
+  speed: number = 415;
   life: number = 4.5;
   radius: number = 12;
   angle: number;
@@ -87,13 +110,12 @@ export class PhantasmalEyeProjectile {
     this.pulseTimer += dt * 6;
     if (this.life <= 0) return false;
 
-    // Soft homing trajectory toward player
     const desiredAngle = Math.atan2(targetY - this.y, targetX - this.x);
     let diff = desiredAngle - this.angle;
     while (diff < -Math.PI) diff += Math.PI * 2;
     while (diff > Math.PI) diff -= Math.PI * 2;
 
-    this.angle += Math.sign(diff) * Math.min(Math.abs(diff), 2.2 * dt);
+    this.angle += Math.sign(diff) * Math.min(Math.abs(diff), 2.65 * dt);
     this.vx = Math.cos(this.angle) * this.speed;
     this.vy = Math.sin(this.angle) * this.speed;
 
@@ -104,11 +126,11 @@ export class PhantasmalEyeProjectile {
 
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     const drawY = this.y - camY;
-    ctx.save();
-    ctx.shadowColor = '#00f5d4';
-    ctx.shadowBlur = 12;
+    if (!isLowFxMode()) {
+      drawAdditiveGlow(ctx, this.x, drawY, this.radius * 2.2, '#00f5d4', 0.5);
+    }
 
-    // Cyan glowing eye projectile with trail
+    ctx.save();
     ctx.fillStyle = '#0f2b26';
     ctx.beginPath();
     ctx.arc(this.x, drawY, this.radius, 0, Math.PI * 2);
@@ -123,6 +145,281 @@ export class PhantasmalEyeProjectile {
     ctx.arc(this.x + Math.cos(this.angle) * 4, drawY + Math.sin(this.angle) * 4, 5, 0, Math.PI * 2);
     ctx.fill();
 
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(this.x + Math.cos(this.angle) * 5, drawY + Math.sin(this.angle) * 5, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+export class PhantasmalSphere {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number = 19;
+  active: boolean = true;
+  life: number = 3.8;
+  spin: number = 0;
+
+  constructor(x: number, y: number, angle: number, speed: number = 360) {
+    this.x = x;
+    this.y = y;
+    this.vx = Math.cos(angle) * speed;
+    this.vy = Math.sin(angle) * speed;
+  }
+
+  update(dt: number, targetX: number, targetY: number): boolean {
+    this.life -= dt;
+    this.spin += dt * 5.2;
+    if (this.life <= 0) {
+      this.active = false;
+      return false;
+    }
+
+    const desired = Math.atan2(targetY - this.y, targetX - this.x);
+    const speed = Math.hypot(this.vx, this.vy) || 360;
+    const cur = Math.atan2(this.vy, this.vx);
+    let diff = desired - cur;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    const nextAng = cur + Math.sign(diff) * Math.min(Math.abs(diff), 1.45 * dt);
+    this.vx = Math.cos(nextAng) * speed;
+    this.vy = Math.sin(nextAng) * speed;
+
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    if (this.x < -80 || this.x > GAME_WIDTH + 80 || this.y < -80 || this.y > GAME_HEIGHT + 80) {
+      this.active = false;
+      return false;
+    }
+    return true;
+  }
+
+  checkCollision(px: number, py: number, pr: number): boolean {
+    return this.active && Math.hypot(px - this.x, py - this.y) < this.radius + pr;
+  }
+
+  draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
+    if (!this.active) return;
+    const drawY = this.y - camY;
+    if (!isLowFxMode()) {
+      drawAdditiveGlow(ctx, this.x, drawY, this.radius * 2.5, '#00f5d4', 0.52);
+    }
+    ctx.save();
+    ctx.fillStyle = '#042f2e';
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#14b8a6';
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, this.radius * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#99f6e4';
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, this.radius * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(this.x - 3, drawY - 3, this.radius * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#00f5d4';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, this.radius + 3, this.spin, this.spin + Math.PI * 1.35);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+export class PhantasmalBolt {
+  x: number;
+  y: number;
+  angle: number;
+  speed: number = 500;
+  vx: number;
+  vy: number;
+  active: boolean = true;
+  life: number = 3.2;
+
+  constructor(x: number, y: number, angle: number, speed: number = 500) {
+    this.x = x;
+    this.y = y;
+    this.angle = angle;
+    this.speed = speed;
+    this.vx = Math.cos(angle) * speed;
+    this.vy = Math.sin(angle) * speed;
+  }
+
+  update(dt: number): boolean {
+    this.life -= dt;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    if (this.life <= 0 || this.x < -80 || this.x > GAME_WIDTH + 80 || this.y < -80 || this.y > GAME_HEIGHT + 80) {
+      this.active = false;
+      return false;
+    }
+    return true;
+  }
+
+  checkCollision(px: number, py: number, pr: number): boolean {
+    return this.active && Math.hypot(px - this.x, py - this.y) < 12 + pr;
+  }
+
+  draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
+    if (!this.active) return;
+    const drawY = this.y - camY;
+    ctx.save();
+    ctx.translate(this.x, drawY);
+    ctx.rotate(this.angle);
+
+    ctx.fillStyle = '#0d9488';
+    ctx.beginPath();
+    ctx.moveTo(22, 0);
+    ctx.lineTo(-14, -9);
+    ctx.lineTo(-6, 0);
+    ctx.lineTo(-14, 9);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#5eead4';
+    ctx.beginPath();
+    ctx.moveTo(18, 0);
+    ctx.lineTo(-8, -4.5);
+    ctx.lineTo(-3, 0);
+    ctx.lineTo(-8, 4.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(6, 0, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+export class PhantasmalDeathray {
+  x: number;
+  y: number;
+  angle: number;
+  endAngle: number;
+  beamWidth: number;
+  length: number = 1400;
+  telegraphTime: number;
+  fireDuration: number;
+  timer: number = 0;
+  state: 'telegraph' | 'firing' | 'done' = 'telegraph';
+  isSweeping: boolean;
+
+  constructor(
+    x: number,
+    y: number,
+    startAngle: number,
+    endAngle: number = startAngle,
+    beamWidth: number = 58,
+    telegraphTime: number = 0.45,
+    fireDuration: number = 0.85
+  ) {
+    this.x = x;
+    this.y = y;
+    this.angle = startAngle;
+    this.endAngle = endAngle;
+    this.beamWidth = beamWidth;
+    this.telegraphTime = telegraphTime;
+    this.fireDuration = fireDuration;
+    this.isSweeping = Math.abs(endAngle - startAngle) > 0.02;
+  }
+
+  update(dt: number, anchorX?: number, anchorY?: number): boolean {
+    if (anchorX !== undefined && anchorY !== undefined) {
+      this.x = anchorX;
+      this.y = anchorY;
+    }
+    this.timer += dt;
+    if (this.state === 'telegraph') {
+      if (this.timer >= this.telegraphTime) {
+        this.state = 'firing';
+        this.timer = 0;
+      }
+      return true;
+    }
+    if (this.state === 'firing') {
+      if (this.isSweeping) {
+        const p = Math.min(1, this.timer / this.fireDuration);
+        this.angle = this.angle + (this.endAngle - this.angle) * Math.min(1, dt * (2.6 + p * 1.4));
+      }
+      if (this.timer >= this.fireDuration) {
+        this.state = 'done';
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  checkCollision(px: number, py: number, pr: number): boolean {
+    if (this.state !== 'firing') return false;
+    const dx = px - this.x;
+    const dy = py - this.y;
+    const cos = Math.cos(this.angle);
+    const sin = Math.sin(this.angle);
+    const proj = dx * cos + dy * sin;
+    if (proj < 0 || proj > this.length) return false;
+    const perp = Math.abs(-dx * sin + dy * cos);
+    return perp < this.beamWidth * 0.48 + pr;
+  }
+
+  draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
+    const sy = this.y - camY;
+    const ex = this.x + Math.cos(this.angle) * this.length;
+    const ey = sy + Math.sin(this.angle) * this.length;
+    const lowFx = isLowFxMode();
+
+    ctx.save();
+    if (this.state === 'telegraph') {
+      const p = Math.min(1, this.timer / Math.max(0.05, this.telegraphTime));
+      ctx.strokeStyle = `rgba(0, 245, 212, ${0.35 + p * 0.5})`;
+      ctx.lineWidth = 4 + p * 10;
+      ctx.beginPath();
+      ctx.moveTo(this.x, sy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.5 + p * 0.4})`;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      if (this.isSweeping) {
+        // Subtle arc indicator showing sweep direction
+        ctx.strokeStyle = 'rgba(45, 212, 191, 0.35)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(this.x, sy, 95, Math.min(this.angle, this.endAngle), Math.max(this.angle, this.endAngle));
+        ctx.stroke();
+      }
+    } else if (this.state === 'firing') {
+      const fireProg = Math.max(0, 1 - this.timer / Math.max(0.05, this.fireDuration));
+      if (!lowFx) {
+        drawLayeredBeam(ctx, this.x, sy, ex, ey, this.beamWidth, '#0f766e', '#00f5d4', '#f0fdfa', fireProg);
+      } else {
+        ctx.strokeStyle = '#00f5d4';
+        ctx.lineWidth = this.beamWidth * 0.8;
+        ctx.beginPath();
+        ctx.moveTo(this.x, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = this.beamWidth * 0.32;
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 }
@@ -150,8 +447,7 @@ export class TrueEyeOfCthulhu {
     this.orbitAngle += dt * 0.9;
     this.pulseTimer += dt * 4;
     this.attackPatternTimer += dt;
-    
-    // Floating orbit around upper arena / boss position
+
     const destX = bossX + Math.cos(this.orbitAngle) * this.orbitRadius;
     const destY = bossY + Math.sin(this.orbitAngle * 1.3) * 80 - 50;
 
@@ -159,22 +455,21 @@ export class TrueEyeOfCthulhu {
     this.y += (destY - this.y) * 4.5 * dt;
     this.attackTimer += dt;
 
-    // True Eye Autonomous Attack Rotation
-    if (this.attackPatternTimer > 2.8) {
+    const attackInterval = owner.phase === BossPhase.PHASE_2 ? 1.85 : 2.3;
+    if (this.attackPatternTimer > attackInterval) {
       this.attackPatternTimer = 0;
       const roll = Math.random();
-      if (roll < 0.4) {
-        // True Eye Mini-Deathray
+      if (roll < 0.35) {
         const beamAngle = Math.atan2(targetY - this.y, targetX - this.x);
-        const beam = new BeamBurstRay(this.x, this.y, beamAngle);
-        beam.beamWidth = 28;
-        beam.telegraphTime = 0.45;
-        beam.fireDuration = 0.35;
-        owner.beams.push(beam);
-      } else if (roll < 0.75) {
-        // True Eye Phantasmal Eye burst
+        owner.beams.push(new PhantasmalDeathray(this.x, this.y, beamAngle, beamAngle, 30, 0.42, 0.40));
+      } else if (roll < 0.72) {
         for (let i = 0; i < 3; i++) {
-          owner.phantasmalEyes.push(new PhantasmalEyeProjectile(this.x, this.y, targetX + (i - 1) * 60, targetY));
+          owner.phantasmalEyes.push(new PhantasmalEyeProjectile(this.x, this.y, targetX + (i - 1) * 65, targetY));
+        }
+      } else {
+        const baseAngle = Math.atan2(targetY - this.y, targetX - this.x);
+        for (let i = -1; i <= 1; i++) {
+          owner.radialSwords.push(new PhantasmalBolt(this.x, this.y, baseAngle + i * 0.16, 480));
         }
       }
     }
@@ -182,15 +477,15 @@ export class TrueEyeOfCthulhu {
 
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     const drawY = this.y - camY;
-    ctx.save();
-    
-    // Outer Cyan Aura
-    ctx.shadowColor = '#00f5d4';
-    ctx.shadowBlur = 15;
+    if (!isLowFxMode()) {
+      drawAdditiveGlow(ctx, this.x, drawY, this.size * 2.5, '#00f5d4', 0.48);
+    }
 
+    ctx.save();
     // Tentacles trailing behind
     ctx.strokeStyle = '#2ec4b6';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
     for (let i = 0; i < 3; i++) {
       const angle = (i - 1) * 0.4 + Math.sin(this.pulseTimer + i) * 0.2;
       ctx.beginPath();
@@ -204,56 +499,66 @@ export class TrueEyeOfCthulhu {
       ctx.stroke();
     }
 
-    // Eyeball Sclera (Dark Teal)
-    ctx.fillStyle = '#0f2b26';
+    // Eyeball Sclera (Layered Dark Teal without per-frame gradient)
+    ctx.fillStyle = '#081c1a';
     ctx.beginPath();
     ctx.arc(this.x, drawY, this.size, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = '#134e4a';
+    ctx.beginPath();
+    ctx.arc(this.x - 2, drawY - 2, this.size * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.strokeStyle = '#00f5d4';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, this.size, 0, Math.PI * 2);
     ctx.stroke();
 
     // Iris & Pupil (Glowing Cyan)
     const pupilScale = 1 + Math.sin(this.pulseTimer) * 0.15;
     ctx.fillStyle = '#00f5d4';
     ctx.beginPath();
-    ctx.arc(this.x, drawY, (this.size * 0.55) * pupilScale, 0, Math.PI * 2);
+    ctx.arc(this.x, drawY, this.size * 0.55 * pupilScale, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(this.x - 2, drawY - 2, this.size * 0.2, 0, Math.PI * 2);
+    ctx.arc(this.x - 2, drawY - 2, this.size * 0.22, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
   }
 }
 
-export class MoonLordAI {
-  x: number = 600;
-  y: number = 190;
+export class MoonLordAI extends BaseBoss {
+  readonly bossId = 'moon_lord';
+
+  override x: number = 600;
+  override y: number = 190;
   vx: number = 0;
   vy: number = 0;
-  width: number = 220;
-  height: number = 260;
+  override width: number = 220;
+  override height: number = 260;
 
   // Total Boss HP: 3500 (Phase 1 Eyes: 2300 HP total, Phase 2 Core: 1200 HP)
-  health: number = 3500;
-  maxHealth: number = 3500;
+  override health: number = 3500;
+  override maxHealth: number = 3500;
 
-  phase: BossPhase = BossPhase.PHASE_1;
+  override phase: BossPhase = BossPhase.PHASE_1;
   currentAttack: BossAttackType = BossAttackType.IDLE;
 
   // Timers & State Controls
-  stateTimer: number = 0;
+  override stateTimer: number = 0;
   attackCooldown: number = 1.0;
   teleportCooldown: number = 3.0;
-  isTeleporting: boolean = false;
-  teleportAlpha: number = 1;
-  invulnTimer: number = 0;
-  isStaggered: boolean = false;
-  vulnerableToFinish: boolean = false;
-  isDefeated: boolean = false;
+  override isTeleporting: boolean = false;
+  override teleportAlpha: number = 1;
+  override invulnTimer: number = 0;
+  override isStaggered: boolean = false;
+  override vulnerableToFinish: boolean = false;
+  override isDefeated: boolean = false;
   isAtomicRadiance: boolean = false;
 
   floatTimer: number = 0;
@@ -296,35 +601,62 @@ export class MoonLordAI {
   phantasmalEyes: PhantasmalEyeProjectile[] = [];
   moonLeechClots: MoonLeechClot[] = [];
 
-  // Engine Compatibility Projectile Collections
-  whiteFlashTimer: number = 0; // Pure white damage flash on hit
-  orbs: HomingOrb[] = [];
-  beams: BeamBurstRay[] = [];
-  radialSwords: RadialSword[] = [];
-  fallingSwords: any[] = [];
-  swordWalls: any[] = [];
-  wallsOfLight: any[] = [];
-  bigBeams: BigBeamLaser[] = [];
+  override whiteFlashTimer: number = 0;
+  orbs: PhantasmalSphere[] = [];
+  beams: PhantasmalDeathray[] = [];
+  radialSwords: PhantasmalBolt[] = [];
   particles: Particle[] = [];
 
-  // Moon Bite Tongue / Tentacle state
   isMoonBiteActive: boolean = false;
-  moonBiteTongue = { x: 0, y: 0, targetX: 0, targetY: 0, progress: 0, maxProgress: 1.0, active: false };
+  moonBiteTongue = {
+    x: 0,
+    y: 0,
+    targetX: 0,
+    targetY: 0,
+    progress: 0,
+    maxProgress: 1.0,
+    active: false,
+    isLatched: false,
+    latchTimer: 0
+  };
+  moonBiteClotsPending: boolean = false;
 
-  // Telegraph / Deathray charge state
   deathrayTelegraphTimer: number = 0;
   isChargingDeathray: boolean = false;
   deathrayTargetAngle: number = Math.PI / 2;
+  deathraySweepFromLeft: boolean = true;
 
-  // Attack Animation Timers & Visual States
   leftHandRecoil: number = 0;
   rightHandRecoil: number = 0;
   leftHandGlow: number = 0;
   rightHandGlow: number = 0;
+  leftPalmAimAngle: number = Math.PI / 2;
+  rightPalmAimAngle: number = Math.PI / 2;
   handShockwaves: { x: number; y: number; radius: number; maxRadius: number; alpha: number; color: string }[] = [];
   coreEnergyTimer: number = 0;
 
-  enableAtomic() {
+  override isAtomicMode(): boolean {
+    return this.isAtomicRadiance;
+  }
+
+  override getHudMetadata(): BossHudMetadata {
+    return {
+      name: this.isAtomicRadiance ? 'Senhor da Lua • Atômico' : 'Senhor da Lua',
+      title:
+        this.phase === BossPhase.PHASE_1
+          ? 'Fase I • Os Três Olhos Verdadeiros'
+          : this.isDefeated
+          ? 'O Titã Lunar Sucumbiu'
+          : 'Fase II • O Núcleo Cósmico Exposto',
+      theme: this.isAtomicRadiance ? 'atomic' : 'moonlord'
+    };
+  }
+
+  override getDreamDialogue(): string {
+    return MOON_DREAM_QUOTES[Math.floor(Math.random() * MOON_DREAM_QUOTES.length)];
+  }
+
+  override enableAtomic(): void {
     this.isAtomicRadiance = true;
     this.health = 4500;
     this.maxHealth = 4500;
@@ -335,44 +667,42 @@ export class MoonLordAI {
     this.onTakeDamage(amount);
   }
 
-  update(dt: number, playerX: number, playerY: number, playerVx: number, playerVy: number, arena?: any, engine?: any) {
-    if (this.isDefeated) return;
+  override update(
+    dt: number,
+    playerX: number,
+    playerY: number,
+    playerVx: number,
+    playerVy: number,
+    arena?: any,
+    _engine?: any
+  ): void {
+    if (this.isDefeated) {
+      this.stateTimer += dt;
+      return;
+    }
 
     this.stateTimer += dt;
     this.floatTimer += dt * 1.5;
 
-    if (this.invulnTimer > 0) {
-      this.invulnTimer -= dt;
-    }
-    if (this.whiteFlashTimer > 0) {
-      this.whiteFlashTimer -= dt;
-    }
+    if (this.invulnTimer > 0) this.invulnTimer -= dt;
+    if (this.whiteFlashTimer > 0) this.whiteFlashTimer -= dt;
 
-    // ==========================================
-    // MOON LORD SMOOTH FLOATING & INERTIA CHASE PHYSICS
-    // ==========================================
-    
-    // 1. Calculate Target Combat Hover Position
-    // Maintains ~210px vertical distance above player and a dynamic horizontal offset
-    const playerDir = playerVx !== 0 ? Math.sign(playerVx) : (playerX > this.x ? 1 : -1);
-    const idealDistX = 120; // Preferred horizontal combat offset
-    const idealDistY = 220; // Preferred vertical hover height above player
+    const playerDir = playerVx !== 0 ? Math.sign(playerVx) : playerX > this.x ? 1 : -1;
+    const idealDistX = 120;
+    const idealDistY = 220;
 
     const targetX = playerX - playerDir * (idealDistX * 0.5);
     const targetY = Math.max(110, Math.min(GAME_HEIGHT - 280, playerY - idealDistY));
 
-    // Distance vector to target
     const distX = targetX - this.x;
     const distY = targetY - this.y;
 
-    // Movement Parameters (Heavy Alien Cosmic Leviathan)
     let maxSpeedX = 240;
     let maxSpeedY = 180;
     let accelX = 320;
     let accelY = 240;
     const friction = 0.93;
 
-    // During Deathray charging, movement slows down slightly for telegraph readability
     if (this.isChargingDeathray) {
       maxSpeedX *= 0.35;
       maxSpeedY *= 0.35;
@@ -380,7 +710,6 @@ export class MoonLordAI {
       accelY *= 0.3;
     }
 
-    // 2. Horizontal Motion with Acceleration & Smooth Deceleration
     if (Math.abs(distX) > 12) {
       const desiredVx = Math.sign(distX) * Math.min(maxSpeedX, Math.abs(distX) * 1.5);
       this.vx += Math.sign(desiredVx - this.vx) * accelX * dt;
@@ -388,7 +717,6 @@ export class MoonLordAI {
       this.vx *= friction;
     }
 
-    // 3. Vertical Motion with Acceleration & Smooth Deceleration
     if (Math.abs(distY) > 12) {
       const desiredVy = Math.sign(distY) * Math.min(maxSpeedY, Math.abs(distY) * 1.5);
       this.vy += Math.sign(desiredVy - this.vy) * accelY * dt;
@@ -396,19 +724,15 @@ export class MoonLordAI {
       this.vy *= friction;
     }
 
-    // Speed caps
     this.vx = Math.max(-maxSpeedX, Math.min(maxSpeedX, this.vx));
     this.vy = Math.max(-maxSpeedY, Math.min(maxSpeedY, this.vy));
 
-    // Update Position
     this.x += this.vx * dt;
     this.y += this.vy * dt;
 
-    // Keep within arena horizontal and vertical boundaries
     this.x = Math.max(160, Math.min(GAME_WIDTH - 160, this.x));
     this.y = Math.max(90, Math.min(GAME_HEIGHT - 220, this.y));
 
-    // 4. Sinusoidal floating animation for body and hands overlay + Recoil Offset
     const floatOffsetY = Math.sin(this.floatTimer) * 12;
 
     this.leftHandRecoil = Math.max(0, this.leftHandRecoil - dt * 4);
@@ -417,21 +741,21 @@ export class MoonLordAI {
     this.rightHandGlow = Math.max(0, this.rightHandGlow - dt * 3);
     this.coreEnergyTimer += dt * (this.chestCore.isOpen ? 4 : 2);
 
-    // Hands offset by float, recoil push, and subtle rotation
     this.leftHand.x = this.x - 220 + Math.sin(this.floatTimer * 0.8) * 12 - this.leftHandRecoil * 15;
     this.leftHand.y = this.y + 40 + floatOffsetY + Math.cos(this.floatTimer * 0.9) * 10 + this.leftHandRecoil * 10;
 
     this.rightHand.x = this.x + 220 - Math.sin(this.floatTimer * 0.8) * 12 + this.rightHandRecoil * 15;
     this.rightHand.y = this.y + 40 + floatOffsetY + Math.cos(this.floatTimer * 0.9) * 10 + this.rightHandRecoil * 10;
 
-    // Update Hand Shockwave Rings
-    this.handShockwaves = this.handShockwaves.filter(sw => {
+    for (let i = this.handShockwaves.length - 1; i >= 0; i--) {
+      const sw = this.handShockwaves[i];
       sw.radius += dt * 180;
       sw.alpha -= dt * 2.2;
-      return sw.alpha > 0;
-    });
+      if (sw.alpha <= 0) {
+        this.handShockwaves.splice(i, 1);
+      }
+    }
 
-    // Head Eye Open/Close Cycle
     if (!this.headEye.isDestroyed && !this.isChargingDeathray) {
       this.headEye.openTimer += dt;
       if (this.headEye.openTimer >= 3.5) {
@@ -440,65 +764,109 @@ export class MoonLordAI {
       }
     }
 
-    // Aim head eye towards player
     const dx = playerX - this.x;
     const dy = playerY - (this.y - 75);
     this.headEye.aimAngle = Math.atan2(dy, dx);
+    this.leftPalmAimAngle = Math.atan2(playerY - this.leftHand.y, playerX - this.leftHand.x);
+    this.rightPalmAimAngle = Math.atan2(playerY - this.rightHand.y, playerX - this.rightHand.x);
 
-    // Update True Eyes of Cthulhu
-    this.trueEyes.forEach((eye) => eye.update(dt, playerX, playerY, this.x, this.y, this));
+    for (let i = 0; i < this.trueEyes.length; i++) {
+      this.trueEyes[i].update(dt, playerX, playerY, this.x, this.y, this);
+    }
 
-    // Update Phantasmal Eyes and Moon Leech Clots
-    this.phantasmalEyes = this.phantasmalEyes.filter((eye) => eye.update(dt, playerX, playerY));
-    this.moonLeechClots = this.moonLeechClots.filter((clot) => {
-      const alive = clot.update(dt, this.x, this.y - 15);
-      if (!alive && clot.hp > 0 && !clot.isDestroyed) {
-        // Clot reached Moon Lord mouth -> Heal boss!
-        this.health = Math.min(this.maxHealth, this.health + 180);
-        AudioManager.playOrbSpawn();
-        for (let i = 0; i < 15; i++) {
-          this.particles.push({
-            x: this.x,
-            y: this.y - 15,
-            vx: (Math.random() - 0.5) * 180,
-            vy: (Math.random() - 0.5) * 180,
-            color: '#00f5d4',
-            life: 0.5,
-            maxLife: 0.5,
-            size: 5,
-            alpha: 1,
-            shape: 'circle'
-          });
-        }
-      }
-      return alive;
-    });
-
-    // Update Moon Bite Tongue
-    if (this.moonBiteTongue.active) {
-      this.moonBiteTongue.progress += dt * 2.5;
-      if (this.moonBiteTongue.progress >= 1.0) {
-        this.moonBiteTongue.active = false;
+    for (let i = this.phantasmalEyes.length - 1; i >= 0; i--) {
+      if (!this.phantasmalEyes[i].update(dt, playerX, playerY)) {
+        this.phantasmalEyes.splice(i, 1);
       }
     }
 
-    // Update Projectiles
+    for (let i = this.moonLeechClots.length - 1; i >= 0; i--) {
+      const clot = this.moonLeechClots[i];
+      const alive = clot.update(dt, this.x, this.y - 15);
+      if (!alive) {
+        if (clot.hp > 0 && !clot.isDestroyed) {
+          this.health = Math.min(this.maxHealth, this.health + 180);
+          AudioManager.playOrbSpawn();
+          for (let j = 0; j < 12 && this.particles.length < 65; j++) {
+            this.particles.push({
+              x: this.x,
+              y: this.y - 15,
+              vx: (Math.random() - 0.5) * 180,
+              vy: (Math.random() - 0.5) * 180,
+              color: '#00f5d4',
+              life: 0.5,
+              maxLife: 0.5,
+              size: 5,
+              alpha: 1,
+              shape: 'circle'
+            });
+          }
+        }
+        this.moonLeechClots.splice(i, 1);
+      }
+    }
+
+    if (this.moonBiteTongue.active) {
+      if (!this.moonBiteTongue.isLatched) {
+        this.moonBiteTongue.progress += dt * 3.1;
+        const reach = Math.min(1, this.moonBiteTongue.progress);
+        const curX = this.x + (this.moonBiteTongue.targetX - this.x) * reach;
+        const curY = this.y + 25 + (this.moonBiteTongue.targetY - (this.y + 25)) * reach;
+        const distToPlayer = Math.hypot(playerX - curX, playerY - curY);
+
+        if (distToPlayer < 85 && reach > 0.35) {
+          this.moonBiteTongue.isLatched = true;
+          this.moonBiteTongue.latchTimer = 1.05;
+          AudioManager.playNailHit();
+        } else if (this.moonBiteTongue.progress >= 1.0) {
+          if (Math.hypot(playerX - this.moonBiteTongue.targetX, playerY - this.moonBiteTongue.targetY) < 130) {
+            this.moonBiteTongue.isLatched = true;
+            this.moonBiteTongue.latchTimer = 1.05;
+          } else {
+            this.moonBiteTongue.active = false;
+          }
+        }
+      }
+
+      if (this.moonBiteTongue.isLatched) {
+        this.moonBiteTongue.latchTimer -= dt;
+        this.moonBiteTongue.targetX = playerX;
+        this.moonBiteTongue.targetY = playerY;
+        const enginePlayer = _engine?.player;
+        if (enginePlayer) {
+          const pullDir = Math.sign(this.x - (enginePlayer.x + enginePlayer.w / 2));
+          enginePlayer.x += pullDir * 330 * dt;
+          enginePlayer.x = Math.max(20, Math.min(GAME_WIDTH - enginePlayer.w - 20, enginePlayer.x));
+        }
+        if (this.moonBiteClotsPending && this.moonBiteTongue.latchTimer < 0.72) {
+          this.moonBiteClotsPending = false;
+          this.moonLeechClots.push(new MoonLeechClot(playerX - 24, playerY - 12));
+          this.moonLeechClots.push(new MoonLeechClot(playerX + 24, playerY - 12));
+        }
+        if (this.moonBiteTongue.latchTimer <= 0) {
+          this.moonBiteTongue.active = false;
+          this.moonBiteTongue.isLatched = false;
+        }
+      }
+    }
+
+    // Trigger anti-camping Leech Hook automatically if player drifts too far away
+    const distFromPlayer = Math.hypot(playerX - this.x, playerY - this.y);
+    if (!this.moonBiteTongue.active && !this.isChargingDeathray && distFromPlayer > 500 && this.attackCooldown > 0.25 && Math.random() < dt * 1.4) {
+      this.fireMoonBiteTentacle(playerX, playerY);
+    }
+
     this.updateProjectiles(dt, playerX, playerY, arena);
 
-    // AI Attack Execution Loop
     this.attackCooldown -= dt;
     if (this.attackCooldown <= 0) {
       this.executeRandomAttack(playerX, playerY);
     }
 
-    // Deathray charging logic with converging cosmic energy particles
     if (this.isChargingDeathray) {
       this.deathrayTelegraphTimer -= dt;
-      // Head eye tracks player during telegraph
-      this.deathrayTargetAngle = Math.atan2(playerY - (this.y - 75), playerX - this.x);
-      
-      // Spawn inward converging energy particles towards the forehead eye
-      if (Math.random() < 0.6) {
+
+      if (Math.random() < 0.6 && this.particles.length < 65) {
         const particleAngle = Math.random() * Math.PI * 2;
         const particleRadius = 80 + Math.random() * 40;
         const eyeX = this.x;
@@ -519,14 +887,15 @@ export class MoonLordAI {
 
       if (this.deathrayTelegraphTimer <= 0) {
         this.isChargingDeathray = false;
-        this.firePhantasmalDeathray(this.deathrayTargetAngle);
+        this.firePhantasmalDeathray(this.deathraySweepFromLeft);
       }
     }
+    void playerVy;
   }
 
   private executeRandomAttack(playerX: number, playerY: number) {
     const isPhase2 = this.phase === BossPhase.PHASE_2;
-    this.attackCooldown = isPhase2 ? 0.95 : 1.35; // Shortened cooldowns for intense speed!
+    this.attackCooldown = (isPhase2 ? 0.78 : 1.1) * (this.isAtomicRadiance ? 0.68 : 1.0);
 
     const attacks: string[] = ['SPHERES', 'BOLTS', 'PHANTASMAL_EYES', 'MOON_BITE'];
     if (!this.headEye.isDestroyed && (this.headEye.isOpen || isPhase2)) {
@@ -568,15 +937,12 @@ export class MoonLordAI {
       targetY: playerY,
       progress: 0,
       maxProgress: 1.0,
-      active: true
+      active: true,
+      isLatched: false,
+      latchTimer: 0
     };
+    this.moonBiteClotsPending = true;
     AudioManager.playDash();
-
-    // Spawn 2 Moon Leech Clots from near player that crawl back to Moon Lord
-    setTimeout(() => {
-      this.moonLeechClots.push(new MoonLeechClot(playerX - 25, playerY - 15));
-      this.moonLeechClots.push(new MoonLeechClot(playerX + 25, playerY - 15));
-    }, 280);
   }
 
   private firePhantasmalEyeBarrage(playerX: number, playerY: number) {
@@ -588,31 +954,45 @@ export class MoonLordAI {
     }
   }
 
-  private chargePhantasmalDeathray(playerX: number, playerY: number) {
+  private chargePhantasmalDeathray(playerX: number, _playerY: number) {
     if (this.headEye.isDestroyed) return;
     this.headEye.isOpen = true;
     this.isChargingDeathray = true;
-    this.deathrayTelegraphTimer = 0.75; // Faster 0.75s telegraph! Highly responsive!
-    this.deathrayTargetAngle = Math.atan2(playerY - (this.y - 75), playerX - this.x);
+    this.deathrayTelegraphTimer = 0.72;
+    // Start near one side of the arena and sweep across, always leaving a ~260px safe pocket on the far side!
+    this.deathraySweepFromLeft = playerX >= this.x;
+    this.deathrayTargetAngle = this.deathraySweepFromLeft ? Math.PI * 0.78 : Math.PI * 0.22;
     AudioManager.playBigBeamCharge();
   }
 
-  private firePhantasmalDeathray(angle: number) {
-    // Fire thick cyan Phantasmal Deathray sweeping across the arena
-    const beam = new BeamBurstRay(this.x, this.y - 75, angle);
-    beam.beamWidth = 75; // Massive beam!
-    beam.telegraphTime = 0.1;
-    beam.fireDuration = 0.6;
+  private firePhantasmalDeathray(sweepFromLeft: boolean) {
+    const isP2 = this.phase === BossPhase.PHASE_2;
+    const startAngle = sweepFromLeft ? Math.PI * 0.80 : Math.PI * 0.20;
+    const endAngle = sweepFromLeft ? Math.PI * 0.34 : Math.PI * 0.66;
+    const beam = new PhantasmalDeathray(
+      this.x,
+      this.y - 75,
+      startAngle,
+      endAngle,
+      isP2 ? 68 : 58,
+      0.16,
+      isP2 ? 1.15 : 0.98
+    );
     this.beams.push(beam);
     AudioManager.playBeamFire();
 
-    // Spawn dramatic cyan energy particles around head
-    for (let i = 0; i < 20; i++) {
+    if (isP2) {
+      for (let side = -1; side <= 1; side += 2) {
+        this.radialSwords.push(new PhantasmalBolt(this.x + side * 80, this.y - 30, Math.PI * 0.5 + side * 0.35, 490));
+      }
+    }
+
+    for (let i = 0; i < 16 && this.particles.length < 65; i++) {
       this.particles.push({
         x: this.x + (Math.random() - 0.5) * 60,
         y: this.y - 75 + (Math.random() - 0.5) * 40,
-        vx: Math.cos(angle) * (200 + Math.random() * 200),
-        vy: Math.sin(angle) * (200 + Math.random() * 200),
+        vx: Math.cos(startAngle) * (200 + Math.random() * 200),
+        vy: Math.sin(startAngle) * (200 + Math.random() * 200),
         life: 0.5,
         maxLife: 0.5,
         color: '#00f5d4',
@@ -624,7 +1004,6 @@ export class MoonLordAI {
   }
 
   private firePhantasmalSpheres(playerX: number, playerY: number) {
-    // Trigger Hand Attack Recoil & Palm Energy Glow
     if (!this.leftHand.isDestroyed) {
       this.leftHandRecoil = 1.0;
       this.leftHandGlow = 1.0;
@@ -636,33 +1015,30 @@ export class MoonLordAI {
       this.handShockwaves.push({ x: this.rightHand.x, y: this.rightHand.y, radius: 10, maxRadius: 75, alpha: 1.0, color: '#00f5d4' });
     }
 
-    // Launch homing teal spheres from active hand eyes or body
-    const spawnPoints: { x: number; y: number }[] = [];
-    if (!this.leftHand.isDestroyed) spawnPoints.push({ x: this.leftHand.x, y: this.leftHand.y });
-    if (!this.rightHand.isDestroyed) spawnPoints.push({ x: this.rightHand.x, y: this.rightHand.y });
-    
-    if (spawnPoints.length === 0) {
-      spawnPoints.push({ x: this.x, y: this.y - 60 });
-    }
-
     AudioManager.playOrbSpawn();
 
-    spawnPoints.forEach((pt) => {
-      for (let i = 0; i < 2; i++) {
-        const angle = Math.atan2(playerY - pt.y, playerX - pt.x) + (i - 0.5) * 0.4;
-        const orb = new HomingOrb(
-          pt.x + (i - 0.5) * 30,
-          pt.y,
-          angle,
-          340
-        );
-        this.orbs.push(orb);
+    if (!this.leftHand.isDestroyed || !this.rightHand.isDestroyed) {
+      if (!this.leftHand.isDestroyed) {
+        for (let i = 0; i < 2; i++) {
+          const angle = Math.atan2(playerY - this.leftHand.y, playerX - this.leftHand.x) + (i - 0.5) * 0.4;
+          this.orbs.push(new PhantasmalSphere(this.leftHand.x + (i - 0.5) * 30, this.leftHand.y, angle, 360));
+        }
       }
-    });
+      if (!this.rightHand.isDestroyed) {
+        for (let i = 0; i < 2; i++) {
+          const angle = Math.atan2(playerY - this.rightHand.y, playerX - this.rightHand.x) + (i - 0.5) * 0.4;
+          this.orbs.push(new PhantasmalSphere(this.rightHand.x + (i - 0.5) * 30, this.rightHand.y, angle, 360));
+        }
+      }
+    } else {
+      for (let i = 0; i < 3; i++) {
+        const angle = Math.atan2(playerY - (this.y - 60), playerX - this.x) + (i - 1) * 0.35;
+        this.orbs.push(new PhantasmalSphere(this.x + (i - 1) * 35, this.y - 60, angle, 380));
+      }
+    }
   }
 
   private firePhantasmalBolts(playerX: number, playerY: number) {
-    // Trigger Hand recoil & palm glow
     if (!this.leftHand.isDestroyed) {
       this.leftHandGlow = 0.8;
       this.leftHandRecoil = 0.6;
@@ -674,49 +1050,57 @@ export class MoonLordAI {
       this.handShockwaves.push({ x: this.rightHand.x, y: this.rightHand.y, radius: 8, maxRadius: 55, alpha: 0.9, color: '#2ec4b6' });
     }
 
-    // Fast cyan energy bolts in spread pattern
     AudioManager.playSwordBurst();
     const count = 7;
     const baseAngle = Math.atan2(playerY - this.y, playerX - this.x);
-    
+
     for (let i = 0; i < count; i++) {
       const angle = baseAngle + (i - (count - 1) / 2) * 0.18;
-      const bolt = new RadialSword(this.x, this.y - 30, angle);
-      bolt.speed = 460;
-      this.radialSwords.push(bolt);
+      this.radialSwords.push(new PhantasmalBolt(this.x, this.y - 30, angle, 510));
     }
   }
 
   private executeTrueEyeBarrage(playerX: number, playerY: number) {
     if (this.trueEyes.length === 0) return;
-    
-    // True Eyes of Cthulhu fire mini laser rays!
-    this.trueEyes.forEach((eye) => {
+
+    for (let i = 0; i < this.trueEyes.length; i++) {
+      const eye = this.trueEyes[i];
       const angle = Math.atan2(playerY - eye.y, playerX - eye.x);
-      const beam = new BeamBurstRay(eye.x, eye.y, angle);
-      beam.beamWidth = 24;
-      beam.telegraphTime = 0.5;
-      beam.fireDuration = 0.3;
-      this.beams.push(beam);
-    });
+      this.beams.push(new PhantasmalDeathray(eye.x, eye.y, angle, angle, 26, 0.45, 0.36));
+    }
   }
 
-  private updateProjectiles(dt: number, playerX: number, playerY: number, arena: any) {
-    this.orbs = this.orbs.filter((orb) => orb.update(dt, playerX, playerY, arena?.platforms || []));
-    this.beams = this.beams.filter((beam) => beam.update(dt));
-    this.radialSwords = this.radialSwords.filter((sword) => sword.update(dt));
-    this.particles = this.particles.filter((p) => {
+  private updateProjectiles(dt: number, playerX: number, playerY: number, _arena: any) {
+    for (let i = this.orbs.length - 1; i >= 0; i--) {
+      if (!this.orbs[i].update(dt, playerX, playerY)) {
+        this.orbs.splice(i, 1);
+      }
+    }
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      const b = this.beams[i];
+      const alive = b.isSweeping ? b.update(dt, this.x, this.y - 75) : b.update(dt);
+      if (!alive) {
+        this.beams.splice(i, 1);
+      }
+    }
+    for (let i = this.radialSwords.length - 1; i >= 0; i--) {
+      if (!this.radialSwords[i].update(dt)) {
+        this.radialSwords.splice(i, 1);
+      }
+    }
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
-      return p.life > 0;
-    });
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+      }
+    }
   }
 
-  getHitbox(): { x: number; y: number; w: number; h: number } | null {
+  override getHitbox(): Rect | null {
     if (this.isDefeated) return null;
-
-    // Body Contact box
     return {
       x: this.x - this.width / 2,
       y: this.y - this.height / 2,
@@ -725,8 +1109,7 @@ export class MoonLordAI {
     };
   }
 
-  onTakeDamage(amount: number) {
-    // In Phase 1, damage is distributed to active eyes
+  override onTakeDamage(amount: number, _engine?: any): void {
     if (this.phase === BossPhase.PHASE_1) {
       if (!this.leftHand.isDestroyed) {
         this.leftHand.hp -= amount;
@@ -774,12 +1157,10 @@ export class MoonLordAI {
       spawnY = this.y - 75;
     }
 
-    // Spawn True Eye of Cthulhu from destroyed socket!
-    const orbitAngle = (this.trueEyes.length * (Math.PI * 2 / 3));
+    const orbitAngle = this.trueEyes.length * ((Math.PI * 2) / 3);
     this.trueEyes.push(new TrueEyeOfCthulhu(spawnX, spawnY, orbitAngle));
     AudioManager.playBossStagger();
 
-    // Burst of cyan particles
     for (let i = 0; i < 30; i++) {
       this.particles.push({
         x: spawnX,
@@ -803,13 +1184,16 @@ export class MoonLordAI {
     AudioManager.playBossStagger();
   }
 
-  processPhaseThresholds(): { died: boolean; staggered: boolean } {
+  override processPhaseThresholds(): { died: boolean; staggered: boolean } {
     if (this.health <= 0) {
       this.triggerDefeat();
       return { died: true, staggered: false };
     }
 
-    if (this.phase === BossPhase.PHASE_1 && (this.health <= 1200 || (this.leftHand.isDestroyed && this.rightHand.isDestroyed && this.headEye.isDestroyed))) {
+    if (
+      this.phase === BossPhase.PHASE_1 &&
+      (this.health <= 1200 || (this.leftHand.isDestroyed && this.rightHand.isDestroyed && this.headEye.isDestroyed))
+    ) {
       this.transitionToPhase2();
       return { died: false, staggered: true };
     }
@@ -817,12 +1201,15 @@ export class MoonLordAI {
     return { died: false, staggered: false };
   }
 
-  triggerDefeat() {
+  override triggerDefeat(): void {
     this.isDefeated = true;
     this.phase = BossPhase.DEFEATED;
     this.health = 0;
+    this.moonBiteClotsPending = false;
+    this.moonBiteTongue.active = false;
 
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 65; i++) {
+      if (this.particles.length >= 65) break;
       this.particles.push({
         x: this.x + (Math.random() - 0.5) * 200,
         y: this.y + (Math.random() - 0.5) * 200,
@@ -839,373 +1226,131 @@ export class MoonLordAI {
     AudioManager.playBossStagger();
   }
 
-  draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
-    if (this.isDefeated && this.stateTimer > 3.0) return;
+  override checkPlayerAttackCollisions(hb: any, engine: any): void {
+    if (!hb.active) return;
 
-    const drawY = this.y - camY;
+    // 1. Pogo on Orbs and Phantasmal Bolts
+    if (hb.type === 'nail_down') {
+      for (const orb of this.orbs) {
+        if (orb.active && rectsIntersect(hb, { x: orb.x - orb.radius, y: orb.y - orb.radius, w: orb.radius * 2, h: orb.radius * 2 })) {
+          engine.player.vy = POGO_BOUNCE;
+          engine.player.hasDoubleJump = true;
+          engine.player.canDash = true;
+          hb.hasHitBoss = true;
+          orb.active = false;
+          AudioManager.playPogo();
+          engine.spawnParticles(orb.x, orb.y, 20, '#00f5d4', 'circle');
+        }
+      }
 
-    ctx.save();
-
-    // 1. Cosmic Cyan Ambient Aura around Moon Lord
-    const auraGrad = ctx.createRadialGradient(this.x, drawY, 20, this.x, drawY, 220);
-    auraGrad.addColorStop(0, 'rgba(0, 245, 212, 0.25)');
-    auraGrad.addColorStop(0.6, 'rgba(46, 196, 182, 0.12)');
-    auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = auraGrad;
-    ctx.beginPath();
-    ctx.arc(this.x, drawY, 220, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 2. Main Humanoid Torso (Alien Tan & Greenish Bone Tones)
-    ctx.fillStyle = '#6b7562';
-    ctx.strokeStyle = '#3c4535';
-    ctx.lineWidth = 3;
-
-    // Muscular Chest/Shoulders Contour
-    ctx.beginPath();
-    ctx.moveTo(this.x - 110, drawY - 40); // Left shoulder
-    ctx.lineTo(this.x + 110, drawY - 40); // Right shoulder
-    ctx.lineTo(this.x + 80, drawY + 110); // Waist right
-    ctx.lineTo(this.x - 80, drawY + 110); // Waist left
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Muscle shading contours
-    ctx.fillStyle = '#7c8770';
-    ctx.beginPath();
-    ctx.ellipse(this.x - 45, drawY - 10, 35, 25, 0.2, 0, Math.PI * 2);
-    ctx.ellipse(this.x + 45, drawY - 10, 35, 25, -0.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 3. Exposed Ribcage & Heart Core
-    ctx.strokeStyle = '#9eab91';
-    ctx.lineWidth = 4;
-    for (let i = 0; i < 4; i++) {
-      const ribY = drawY + i * 22;
-      // Left Rib
-      ctx.beginPath();
-      ctx.moveTo(this.x - 70 + i * 4, ribY);
-      ctx.quadraticCurveTo(this.x - 20, ribY + 10, this.x - (this.chestCore.isOpen ? 35 : 5), ribY + 15);
-      ctx.stroke();
-
-      // Right Rib
-      ctx.beginPath();
-      ctx.moveTo(this.x + 70 - i * 4, ribY);
-      ctx.quadraticCurveTo(this.x + 20, ribY + 10, this.x + (this.chestCore.isOpen ? 35 : 5), ribY + 15);
-      ctx.stroke();
-    }
-
-    // Chest Core (Heart)
-    const coreY = drawY + 35;
-    ctx.shadowColor = '#00f5d4';
-    ctx.shadowBlur = this.chestCore.isOpen ? 25 : 10;
-    ctx.fillStyle = this.chestCore.isOpen ? '#00f5d4' : '#14453d';
-    ctx.beginPath();
-    ctx.ellipse(this.x, coreY, 24, 30, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (this.chestCore.isOpen) {
-      // Core glowing iris detail
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(this.x, coreY, 10 + Math.sin(this.floatTimer * 3) * 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 4. Head & Brain
-    const headY = drawY - 75;
-
-    // Alien Brain at top
-    ctx.fillStyle = '#02c39a';
-    ctx.beginPath();
-    ctx.ellipse(this.x, headY - 45, 38, 26, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#00f5d4';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Skull Fins & Crown
-    ctx.fillStyle = '#6b7562';
-    ctx.beginPath();
-    ctx.moveTo(this.x - 55, headY - 20);
-    ctx.lineTo(this.x - 45, headY - 65);
-    ctx.lineTo(this.x - 25, headY - 35);
-    ctx.lineTo(this.x, headY - 70);
-    ctx.lineTo(this.x + 25, headY - 35);
-    ctx.lineTo(this.x + 45, headY - 65);
-    ctx.lineTo(this.x + 55, headY - 20);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Face structure
-    ctx.fillStyle = '#7c8770';
-    ctx.beginPath();
-    ctx.ellipse(this.x, headY, 44, 48, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // 4 Small Forehead Eyes
-    const smallEyes = [
-      { x: this.x - 25, y: headY - 22 },
-      { x: this.x + 25, y: headY - 22 },
-      { x: this.x - 15, y: headY - 36 },
-      { x: this.x + 15, y: headY - 36 }
-    ];
-    ctx.fillStyle = '#00f5d4';
-    smallEyes.forEach(e => {
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, 5, 0, Math.PI * 2);
-      ctx.fill();
-    });
-
-    // Central Head Eye (Olho da Cabeça)
-    if (this.headEye.isDestroyed) {
-      // Empty Socket
-      ctx.fillStyle = '#111827';
-      ctx.beginPath();
-      ctx.ellipse(this.x, headY - 8, 22, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.fillStyle = this.headEye.isOpen ? '#0f2b26' : '#3c4535';
-      ctx.beginPath();
-      ctx.ellipse(this.x, headY - 8, 22, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (this.headEye.isOpen) {
-        // Cyan Glowing Iris & Pupil facing player
-        const pupilDx = Math.cos(this.headEye.aimAngle) * 6;
-        const pupilDy = Math.sin(this.headEye.aimAngle) * 4;
-        
-        ctx.fillStyle = '#00f5d4';
-        ctx.beginPath();
-        ctx.ellipse(this.x + pupilDx, headY - 8 + pupilDy, 12, 10, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(this.x + pupilDx - 2, headY - 10 + pupilDy, 4, 0, Math.PI * 2);
-        ctx.fill();
+      for (const sword of this.radialSwords) {
+        if (sword.active && rectsIntersect(hb, { x: sword.x - 15, y: sword.y - 15, w: 30, h: 30 })) {
+          engine.player.vy = POGO_BOUNCE;
+          engine.player.hasDoubleJump = true;
+          engine.player.canDash = true;
+          hb.hasHitBoss = true;
+          AudioManager.playPogo();
+          engine.spawnParticles(sword.x, sword.y, 15, '#ffffff', 'circle');
+        }
       }
     }
 
-    // 5. Animated Mouth Tentacles (Thrash faster during attack charges)
-    const tentacleSpeed = (this.isChargingDeathray ? 7 : 2);
-    const tentacleAmp = (this.isChargingDeathray ? 22 : 10);
-    ctx.strokeStyle = '#2ec4b6';
-    ctx.lineWidth = 4;
-    for (let i = 0; i < 6; i++) {
-      const offsetX = (i - 2.5) * 14;
-      const wave = Math.sin(this.floatTimer * tentacleSpeed + i) * tentacleAmp;
-      ctx.beginPath();
-      ctx.moveTo(this.x + offsetX, headY + 30);
-      ctx.quadraticCurveTo(
-        this.x + offsetX + wave,
-        headY + 65,
-        this.x + offsetX + wave * 1.4,
-        headY + 100
-      );
-      ctx.stroke();
-
-      // Glowing cyan tips
-      ctx.fillStyle = '#00f5d4';
-      ctx.beginPath();
-      ctx.arc(this.x + offsetX + wave * 1.4, headY + 100, 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 6. Floating Left & Right Hands with Palm Eyes
-    this.drawHand(ctx, this.leftHand.x, this.leftHand.y - camY, true, this.leftHand.isDestroyed, this.leftHandGlow);
-    this.drawHand(ctx, this.rightHand.x, this.rightHand.y - camY, false, this.rightHand.isDestroyed, this.rightHandGlow);
-
-    // 7. Deathray Charging Vortex & Telegraph Line
-    if (this.isChargingDeathray && !this.headEye.isDestroyed) {
-      ctx.save();
-      const chargeProgress = 1 - (this.deathrayTelegraphTimer / 1.1); // 0 -> 1
-
-      // Expanding Cosmic Energy Vortex around Forehead Eye
-      ctx.shadowColor = '#00f5d4';
-      ctx.shadowBlur = 30 * chargeProgress;
-
-      // Rotating Energy Rune Rings
-      const ringRadius = 20 + chargeProgress * 45;
-      ctx.strokeStyle = `rgba(0, 245, 212, ${0.6 + Math.sin(this.floatTimer * 15) * 0.3})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(this.x, headY - 8, ringRadius, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Radial Energy Rays spinning in vortex
-      const numSpokes = 8;
-      ctx.strokeStyle = `rgba(255, 255, 255, ${0.8 * chargeProgress})`;
-      ctx.lineWidth = 2;
-      for (let i = 0; i < numSpokes; i++) {
-        const spokeAngle = (i / numSpokes) * Math.PI * 2 + this.floatTimer * 6;
-        ctx.beginPath();
-        ctx.moveTo(this.x + Math.cos(spokeAngle) * 12, headY - 8 + Math.sin(spokeAngle) * 12);
-        ctx.lineTo(this.x + Math.cos(spokeAngle) * (ringRadius + 10), headY - 8 + Math.sin(spokeAngle) * (ringRadius + 10));
-        ctx.stroke();
+    // 2. Hit & Destroy Moon Leech Clots
+    for (const clot of this.moonLeechClots) {
+      if (!clot.isDestroyed && rectsIntersect(hb, { x: clot.x - clot.radius, y: clot.y - clot.radius, w: clot.radius * 2, h: clot.radius * 2 })) {
+        clot.hp -= hb.damage;
+        AudioManager.playNailHit();
+        engine.spawnParticles(clot.x, clot.y, 16, '#be123c', 'circle');
+        if (clot.hp <= 0) {
+          clot.isDestroyed = true;
+          engine.spawnParticles(clot.x, clot.y, 25, '#00f5d4', 'circle');
+        }
       }
-
-      // Pulsing Center Core Flash
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(this.x, headY - 8, 8 + chargeProgress * 10, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Telegraph Aim Line
-      ctx.strokeStyle = `rgba(0, 245, 212, ${0.5 + Math.sin(this.floatTimer * 12) * 0.4})`;
-      ctx.lineWidth = 4 + chargeProgress * 8;
-      ctx.setLineDash([10, 8]);
-      ctx.beginPath();
-      ctx.moveTo(this.x, headY - 8);
-      ctx.lineTo(
-        this.x + Math.cos(this.deathrayTargetAngle) * 1500,
-        headY - 8 + Math.sin(this.deathrayTargetAngle) * 1500
-      );
-      ctx.stroke();
-      ctx.restore();
     }
-
-    // 8. Draw Hand Shockwaves
-    this.handShockwaves.forEach(sw => {
-      ctx.save();
-      ctx.strokeStyle = sw.color;
-      ctx.globalAlpha = sw.alpha;
-      ctx.lineWidth = 3;
-      ctx.shadowColor = sw.color;
-      ctx.shadowBlur = 15;
-      ctx.beginPath();
-      ctx.arc(sw.x, sw.y - camY, sw.radius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    });
-
-    // 9. Draw Moon Bite Tentacle / Tongue
-    if (this.moonBiteTongue.active) {
-      const tongueStartX = this.x;
-      const tongueStartY = this.y + 25 - camY;
-      const curTargetX = tongueStartX + (this.moonBiteTongue.targetX - tongueStartX) * Math.min(1, this.moonBiteTongue.progress * 2);
-      const curTargetY = tongueStartY + (this.moonBiteTongue.targetY - tongueStartY) * Math.min(1, this.moonBiteTongue.progress * 2);
-
-      ctx.save();
-      ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = 5;
-      ctx.shadowColor = '#00f5d4';
-      ctx.shadowBlur = 15;
-      ctx.beginPath();
-      ctx.moveTo(tongueStartX, tongueStartY);
-      ctx.quadraticCurveTo(
-        (tongueStartX + curTargetX) / 2 + Math.sin(this.floatTimer * 10) * 20,
-        (tongueStartY + curTargetY) / 2 - 30,
-        curTargetX,
-        curTargetY
-      );
-      ctx.stroke();
-
-      ctx.fillStyle = '#00f5d4';
-      ctx.beginPath();
-      ctx.arc(curTargetX, curTargetY, 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // 10. Draw True Eyes of Cthulhu
-    this.trueEyes.forEach((eye) => eye.draw(ctx, camY));
-
-    // 11. Draw Projectiles, Moon Leech Clots, Phantasmal Eyes & Particles
-    this.moonLeechClots.forEach((clot) => clot.draw(ctx, camY));
-    this.phantasmalEyes.forEach((eye) => eye.draw(ctx, camY));
-    this.orbs.forEach((orb) => orb.draw(ctx, camY));
-    this.beams.forEach((beam) => beam.draw(ctx, camY));
-    this.radialSwords.forEach((sword) => sword.draw(ctx, camY));
-    this.particles.forEach((p) => {
-      ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y - camY, p.size, 0, Math.PI * 2);
-      ctx.fill();
-    });
-
-    ctx.restore();
   }
 
-  private drawHand(ctx: CanvasRenderingContext2D, x: number, y: number, isLeft: boolean, isDestroyed: boolean, glowAmount: number = 0) {
-    ctx.save();
+  override checkPlayerHazardCollisions(engine: any, isShadeInvuln: boolean): void {
+    const player = engine.player;
+    const mods = engine.modifiers;
+    const px = player.x + player.w / 2;
+    const py = player.y + player.h / 2;
 
-    // Hand Palm Base
-    ctx.fillStyle = '#6b7562';
-    ctx.strokeStyle = '#3c4535';
-    ctx.lineWidth = 3;
+    // Floating body contact damage intentionally removed so aerial positioning stays fair.
 
-    ctx.beginPath();
-    ctx.ellipse(x, y, 32, 42, isLeft ? -0.2 : 0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Palm Spell Cast Glow / Aura
-    if (glowAmount > 0 && !isDestroyed) {
-      ctx.save();
-      ctx.shadowColor = '#00f5d4';
-      ctx.shadowBlur = 25 * glowAmount;
-      ctx.strokeStyle = `rgba(0, 245, 212, ${glowAmount})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(x, y, 22 + glowAmount * 12, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+    // 1. Phantasmal Deathray & Mini Beams
+    for (const beam of this.beams) {
+      if (beam.checkCollision(px, py, 14)) {
+        DamageSystem.applyDamageToPlayer(player, 2, 'Moon Lord - Phantasmal Deathray', player.facing * -200, -220, mods, engine, 'beam');
+        engine.screenShake = 0.22;
+        break;
+      }
     }
 
-    // Fingers extending upwards
-    for (let i = 0; i < 5; i++) {
-      const fingerAngle = (i - 2) * 0.25 + (isLeft ? -0.2 : 0.2);
-      const fx = x + Math.sin(fingerAngle) * 30;
-      const fy = y - Math.cos(fingerAngle) * 45;
-
-      ctx.beginPath();
-      ctx.moveTo(x + (i - 2) * 8, y - 10);
-      ctx.lineTo(fx, fy);
-      ctx.lineWidth = 6;
-      ctx.strokeStyle = '#7c8770';
-      ctx.stroke();
+    // 3. Phantasmal Bolts
+    for (const sword of this.radialSwords) {
+      if (sword.checkCollision(px, py, 14)) {
+        DamageSystem.applyDamageToPlayer(player, 2, 'Moon Lord - Phantasmal Bolt', Math.cos(sword.angle) > 0 ? 250 : -250, -200, mods, engine, 'radial_sword');
+        engine.screenShake = 0.18;
+        break;
+      }
     }
 
-    // Palm Eye (Olho da Mão)
-    if (isDestroyed) {
-      // Empty Socket
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.ellipse(x, y, 18, 12, 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      // Glowing Cyan Eye
-      ctx.fillStyle = '#0f2b26';
-      ctx.beginPath();
-      ctx.ellipse(x, y, 18, 12, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#00f5d4';
-      ctx.shadowColor = '#00f5d4';
-      ctx.shadowBlur = 12;
-      ctx.beginPath();
-      ctx.arc(x, y, 8, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(x - 2, y - 2, 3, 0, Math.PI * 2);
-      ctx.fill();
+    // 4. Phantasmal Spheres
+    for (const orb of this.orbs) {
+      if (orb.checkCollision(px, py, 14)) {
+        if (isShadeInvuln) {
+          orb.active = false;
+          AudioManager.playNailHit();
+          engine.spawnParticles(orb.x, orb.y, 15, '#94a3b8', 'square');
+        } else {
+          orb.active = false;
+          DamageSystem.applyDamageToPlayer(player, 2, 'Moon Lord - Phantasmal Sphere', orb.vx > 0 ? 250 : -250, -200, mods, engine, 'homing_orb');
+          engine.screenShake = 0.2;
+          engine.spawnParticles(orb.x, orb.y, 25, '#00f5d4', 'circle');
+        }
+        break;
+      }
     }
 
-    ctx.restore();
+    // 5. Phantasmal Eye Projectiles
+    for (let i = this.phantasmalEyes.length - 1; i >= 0; i--) {
+      const eye = this.phantasmalEyes[i];
+      const dist = Math.hypot(px - eye.x, py - eye.y);
+      if (dist < eye.radius + 14) {
+        if (isShadeInvuln) {
+          this.phantasmalEyes.splice(i, 1);
+          AudioManager.playNailHit();
+          engine.spawnParticles(eye.x, eye.y, 15, '#00f5d4', 'circle');
+        } else {
+          this.phantasmalEyes.splice(i, 1);
+          DamageSystem.applyDamageToPlayer(player, 1, 'Moon Lord - Olho Fantasmagórico', eye.vx > 0 ? 220 : -220, -180, mods, engine, 'projectile');
+          engine.screenShake = 0.18;
+          engine.spawnParticles(eye.x, eye.y, 20, '#00f5d4', 'circle');
+        }
+      }
+    }
   }
 
-  destroy() {
+  override draw(ctx: CanvasRenderingContext2D, camY: number = 0): void {
+    renderMoonLordBoss(ctx, this, camY);
+  }
+
+  override onAttackEnd(_endedAttack: string): void {
+    if (this.particles.length > 16) {
+      this.particles.splice(0, this.particles.length - 16);
+    }
+  }
+
+  override destroy(): void {
+    this.moonBiteClotsPending = false;
+    this.moonBiteTongue.active = false;
+    this.trueEyes = [];
+    this.phantasmalEyes = [];
+    this.moonLeechClots = [];
+    this.handShockwaves = [];
     this.beams = [];
     this.radialSwords = [];
     this.orbs = [];
-    this.bigBeams = [];
-    this.moonLeechClots = [];
     this.particles = [];
   }
 }

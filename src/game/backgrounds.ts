@@ -1,15 +1,41 @@
 import { GAME_WIDTH, GAME_HEIGHT } from './constants';
 import { VideoGraphicsSettings } from './settings';
+import { drawAdditiveGlow, getVerticalGradientSprite, isLowFxMode } from './graphics/GlowCache';
 
 export function drawSelectedBackground(
-  ctx: CanvasRenderingContext2D, 
-  settings: VideoGraphicsSettings, 
-  cameraY: number, 
+  ctx: CanvasRenderingContext2D,
+  settings: VideoGraphicsSettings,
+  cameraY: number,
   time: number
 ) {
   const bgType = settings.selectedBackground || 'default';
-  
-  if (bgType === 'default') return false; // Let the engine/arena handle it
+
+  if (bgType === 'default') return false;
+
+  // Ultra / simplified fast-path: single cached gradient blit + 4 static column silhouettes
+  if (settings.ultraOptimization || settings.simplifiedBackground || settings.maxOptimization) {
+    const stopsMap: Record<string, Array<[number, string]>> = {
+      pantheon: [[0, '#78350f'], [0.5, '#b45309'], [1, '#1c1008']],
+      radiance: [[0, '#d97706'], [0.45, '#92400e'], [1, '#180c08']],
+      atomic: [[0, '#0f766e'], [0.5, '#064e3b'], [1, '#021a16']],
+      void: [[0, '#1e293b'], [0.5, '#0f172a'], [1, '#020617']],
+      eternal: [[0, '#0369a1'], [0.5, '#0c4a6e'], [1, '#071c2b']]
+    };
+    const stops = stopsMap[bgType] || [[0, '#1e293b'], [1, '#020617']];
+    const fastSprite = getVerticalGradientSprite(`bg_fast_${bgType}`, stops);
+    if (fastSprite) {
+      ctx.drawImage(fastSprite, 0, 0, GAME_WIDTH, GAME_HEIGHT);
+    } else {
+      ctx.fillStyle = stops[0][1];
+      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    }
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+    ctx.fillRect(150, 0, 68, GAME_HEIGHT);
+    ctx.fillRect(460, 0, 52, GAME_HEIGHT);
+    ctx.fillRect(GAME_WIDTH - 512, 0, 52, GAME_HEIGHT);
+    ctx.fillRect(GAME_WIDTH - 218, 0, 68, GAME_HEIGHT);
+    return true;
+  }
 
   ctx.save();
   ctx.translate(0, -cameraY);
@@ -36,15 +62,32 @@ export function drawSelectedBackground(
   return true;
 }
 
+function drawSkySprite(
+  ctx: CanvasRenderingContext2D,
+  key: string,
+  stops: Array<[number, string]>,
+  fallbackColor: string
+) {
+  const sprite = getVerticalGradientSprite(key, stops);
+  if (sprite) {
+    ctx.drawImage(sprite, 0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+  } else {
+    ctx.fillStyle = fallbackColor;
+    ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+  }
+}
+
 function drawPantheonBackground(ctx: CanvasRenderingContext2D, time: number, cameraY: number) {
-  // Godhome / Pantheon style: Golden sky with clouds and white light
-  const grad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-  grad.addColorStop(0, '#78350f'); // Dark amber
-  grad.addColorStop(0.3, '#b45309'); // Amber
-  grad.addColorStop(0.7, '#fde047'); // Yellow
-  grad.addColorStop(1, '#fef9c3'); // Cream
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+  drawSkySprite(ctx, 'bg_pantheon', [
+    [0, '#78350f'],
+    [0.3, '#b45309'],
+    [0.7, '#fde047'],
+    [1, '#fef9c3']
+  ], '#b45309');
+
+  if (!isLowFxMode()) {
+    drawAdditiveGlow(ctx, GAME_WIDTH * 0.5, cameraY + 180, 260, '#fef08a', 0.25);
+  }
 
   // Distant clouds
   ctx.fillStyle = '#ffffff';
@@ -69,14 +112,16 @@ function drawPantheonBackground(ctx: CanvasRenderingContext2D, time: number, cam
 }
 
 function drawRadianceBackground(ctx: CanvasRenderingContext2D, time: number, cameraY: number) {
-  // Absolute Radiance arena style: Bright yellow/white with orange highlights
-  const skyGrad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-  skyGrad.addColorStop(0, '#fef9c3');
-  skyGrad.addColorStop(0.3, '#fde047');
-  skyGrad.addColorStop(0.6, '#f59e0b');
-  skyGrad.addColorStop(1, '#78350f');
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+  drawSkySprite(ctx, 'bg_radiance', [
+    [0, '#fef9c3'],
+    [0.3, '#fde047'],
+    [0.6, '#f59e0b'],
+    [1, '#78350f']
+  ], '#f59e0b');
+
+  if (!isLowFxMode()) {
+    drawAdditiveGlow(ctx, GAME_WIDTH * 0.5, cameraY + 190, 280, '#ffffff', 0.28);
+  }
 
   // Blinding light rays
   ctx.fillStyle = '#ffffff';
@@ -90,27 +135,30 @@ function drawRadianceBackground(ctx: CanvasRenderingContext2D, time: number, cam
     ctx.lineTo(x + 200, -4000);
     ctx.fill();
   }
-  
-  // Floating light orbs
+
+  // Deterministic floating light orbs (no per-frame flicker)
   for (let i = 0; i < 15; i++) {
     const x = (Math.cos(i * 99) * 0.5 + 0.5) * GAME_WIDTH;
     const y = ((i * 200 + time * 100) % (GAME_HEIGHT + 2000)) - 1000;
-    ctx.globalAlpha = 0.2;
+    const r = 2 + (Math.sin(i * 19.3) * 0.5 + 0.5) * 3;
+    ctx.globalAlpha = 0.22;
     ctx.beginPath();
-    ctx.arc(x, y, 2 + Math.random() * 3, 0, Math.PI * 2);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1.0;
 }
 
 function drawAtomicBackground(ctx: CanvasRenderingContext2D, time: number, cameraY: number) {
-  // Radioactive/Infected style: Dark greens and neon emerald
-  const grad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-  grad.addColorStop(0, '#022c22'); 
-  grad.addColorStop(0.5, '#064e3b');
-  grad.addColorStop(1, '#052e16');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+  drawSkySprite(ctx, 'bg_atomic', [
+    [0, '#022c22'],
+    [0.5, '#064e3b'],
+    [1, '#052e16']
+  ], '#064e3b');
+
+  if (!isLowFxMode()) {
+    drawAdditiveGlow(ctx, GAME_WIDTH * 0.5, cameraY + 240, 240, '#10b981', 0.2);
+  }
 
   // Toxic clouds/Fog
   ctx.fillStyle = '#10b981';
@@ -123,46 +171,54 @@ function drawAtomicBackground(ctx: CanvasRenderingContext2D, time: number, camer
     ctx.fill();
   }
 
-  // Rising radiation particles
+  // Deterministic rising radiation particles
   ctx.fillStyle = '#34d399';
-  for (let i = 0; i < 30; i++) {
+  const count = isLowFxMode() ? 15 : 30;
+  for (let i = 0; i < count; i++) {
     const x = ((i * 137) % GAME_WIDTH);
     const y = ((i * 97 - time * 150) % (GAME_HEIGHT + 2000)) + 1000;
-    const s = 1 + Math.random() * 2;
-    ctx.globalAlpha = 0.3 * (1 - (y + 1000) / 3000);
+    const s = 1.2 + (Math.sin(i * 7.7) * 0.5 + 0.5) * 2;
+    ctx.globalAlpha = Math.max(0.05, 0.3 * (1 - (y + 1000) / 3000));
     ctx.fillRect(x, y, s, s);
   }
   ctx.globalAlpha = 1.0;
 }
 
 function drawVoidBackground(ctx: CanvasRenderingContext2D, time: number, cameraY: number) {
-  const grad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-  grad.addColorStop(0, '#1e1b4b'); // Dark indigo
-  grad.addColorStop(0.5, '#020617');
-  grad.addColorStop(1, '#000000');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+  drawSkySprite(ctx, 'bg_void', [
+    [0, '#1e1b4b'],
+    [0.5, '#020617'],
+    [1, '#000000']
+  ], '#020617');
 
-  // Cosmic stars
+  if (!isLowFxMode()) {
+    drawAdditiveGlow(ctx, GAME_WIDTH * 0.5, cameraY + 210, 230, '#6366f1', 0.16);
+  }
+
+  // Deterministic cosmic stars
   ctx.fillStyle = '#ffffff';
-  for (let i = 0; i < 50; i++) {
+  const starCount = isLowFxMode() ? 25 : 50;
+  for (let i = 0; i < starCount; i++) {
     const x = (Math.cos(i * 123) * 0.5 + 0.5) * GAME_WIDTH;
     const y = (Math.sin(i * 456) * 0.5 + 0.5) * (GAME_HEIGHT + 4000) - 4000;
-    const s = 0.5 + Math.random();
-    ctx.globalAlpha = 0.1 + Math.sin(time + i) * 0.1;
+    const s = 0.8 + (Math.sin(i * 31.1) * 0.5 + 0.5) * 1.4;
+    ctx.globalAlpha = 0.14 + Math.sin(time + i) * 0.1;
     ctx.fillRect(x, y, s, s);
   }
   ctx.globalAlpha = 1.0;
 }
 
 function drawEternalBackground(ctx: CanvasRenderingContext2D, time: number, cameraY: number) {
-  const grad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-  grad.addColorStop(0, '#e0f2fe'); // Sky blue light
-  grad.addColorStop(0.3, '#7dd3fc');
-  grad.addColorStop(0.7, '#0c4a6e');
-  grad.addColorStop(1, '#082f49');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+  drawSkySprite(ctx, 'bg_eternal', [
+    [0, '#e0f2fe'],
+    [0.3, '#7dd3fc'],
+    [0.7, '#0c4a6e'],
+    [1, '#082f49']
+  ], '#0c4a6e');
+
+  if (!isLowFxMode()) {
+    drawAdditiveGlow(ctx, GAME_WIDTH * 0.5, cameraY + 170, 260, '#bae6fd', 0.24);
+  }
 
   // Celestial rays
   ctx.strokeStyle = '#ffffff';

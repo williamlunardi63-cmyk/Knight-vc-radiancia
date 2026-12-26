@@ -29,20 +29,21 @@ export function CustomCursorEffects() {
     if (typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches) {
       return false;
     }
-    return SettingsManager.load().videoGraphics?.customCursorTrail !== false;
+    const vg = SettingsManager.load().videoGraphics;
+    return vg?.customCursorTrail !== false && !vg?.maxOptimization && !vg?.ultraOptimization;
   });
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const particles = useRef<Particle[]>([]);
   const slashes = useRef<SlashEffect[]>([]);
   const nextId = useRef(0);
-  const mousePos = useRef({ x: -100, y: -100 });
   const isMouseDown = useRef(false);
   const lastEmitTime = useRef(0);
 
   useEffect(() => {
     const unsub = SettingsManager.subscribe((settings) => {
       const isTouch = window.matchMedia('(pointer: coarse)').matches;
-      setEnabled(!isTouch && settings.videoGraphics?.customCursorTrail !== false);
+      const vg = settings.videoGraphics;
+      setEnabled(!isTouch && vg?.customCursorTrail !== false && !vg?.maxOptimization && !vg?.ultraOptimization);
     });
     return unsub;
   }, []);
@@ -55,7 +56,15 @@ export function CustomCursorEffects() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animId: number;
+    let animId: number | null = null;
+    let isRunning = false;
+
+    const ensureRunning = () => {
+      if (!isRunning) {
+        isRunning = true;
+        animId = requestAnimationFrame(render);
+      }
+    };
 
     const resize = () => {
       if (!canvas) return;
@@ -66,25 +75,23 @@ export function CustomCursorEffects() {
     window.addEventListener('resize', resize);
 
     const handleMouseMove = (e: MouseEvent) => {
-      mousePos.current = { x: e.clientX, y: e.clientY };
-
       const now = performance.now();
-      // Emit occasional soul motes when moving fast
-      if (now - lastEmitTime.current > 45 && Math.random() < 0.4) {
+      if (now - lastEmitTime.current > 55 && Math.random() < 0.35 && particles.current.length < 24) {
         lastEmitTime.current = now;
         particles.current.push({
           id: nextId.current++,
           x: e.clientX + (Math.random() - 0.5) * 4,
           y: e.clientY + (Math.random() - 0.5) * 4,
           vx: (Math.random() - 0.5) * 0.8,
-          vy: -0.4 - Math.random() * 0.8, // subtle upward float like soul motes
+          vy: -0.4 - Math.random() * 0.8,
           size: 1.5 + Math.random() * 2,
           color: Math.random() > 0.3 ? '#7dd3fc' : '#e0f2fe',
           alpha: 0.65 + Math.random() * 0.25,
-          decay: 0.025 + Math.random() * 0.02,
+          decay: 0.03 + Math.random() * 0.02,
           rotation: Math.random() * Math.PI * 2,
           rotationSpeed: (Math.random() - 0.5) * 0.1,
         });
+        ensureRunning();
       }
     };
 
@@ -93,7 +100,6 @@ export function CustomCursorEffects() {
       const x = e.clientX;
       const y = e.clientY;
 
-      // Add a small nail slash arc
       slashes.current.push({
         id: nextId.current++,
         x,
@@ -103,9 +109,8 @@ export function CustomCursorEffects() {
         alpha: 1.0,
       });
 
-      // Burst of bright soul sparks & radiant embers on click
-      const count = 7 + Math.floor(Math.random() * 4);
-      for (let i = 0; i < count; i++) {
+      const count = 6;
+      for (let i = 0; i < count && particles.current.length < 28; i++) {
         const speed = 1.5 + Math.random() * 3.5;
         const angle = Math.random() * Math.PI * 2;
         particles.current.push({
@@ -117,11 +122,12 @@ export function CustomCursorEffects() {
           size: 1.8 + Math.random() * 2.5,
           color: i % 2 === 0 ? '#38bdf8' : (i % 3 === 0 ? '#fef08a' : '#ffffff'),
           alpha: 1.0,
-          decay: 0.035 + Math.random() * 0.03,
+          decay: 0.04 + Math.random() * 0.03,
           rotation: Math.random() * Math.PI * 2,
           rotationSpeed: (Math.random() - 0.5) * 0.2,
         });
       }
+      ensureRunning();
     };
 
     const handleMouseUp = () => {
@@ -133,24 +139,31 @@ export function CustomCursorEffects() {
     window.addEventListener('mouseup', handleMouseUp, { passive: true });
 
     const render = () => {
-      if (!ctx || !canvas) return;
+      if (!ctx || !canvas) {
+        isRunning = false;
+        return;
+      }
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // 1. Draw Slashes
+      // 1. Draw Slashes (zero shadowBlur — layered outer glow stroke + bright core)
       for (let i = slashes.current.length - 1; i >= 0; i--) {
         const s = slashes.current[i];
         ctx.save();
         ctx.translate(s.x, s.y);
         ctx.rotate(s.angle);
+
         ctx.beginPath();
-        ctx.arc(0, 0, s.size, -Math.PI * 0.6, Math.PI * 0.2);
-        ctx.strokeStyle = `rgba(224, 242, 254, ${s.alpha * 0.85})`;
-        ctx.lineWidth = 2.5;
-        ctx.shadowColor = '#38bdf8';
-        ctx.shadowBlur = 8;
+        ctx.arc(0, 0, s.size, -Math.PI * 0.62, Math.PI * 0.22);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${s.alpha * 0.35})`;
+        ctx.lineWidth = 6.5;
         ctx.stroke();
 
-        // Inner bright core
+        ctx.beginPath();
+        ctx.arc(0, 0, s.size, -Math.PI * 0.6, Math.PI * 0.2);
+        ctx.strokeStyle = `rgba(224, 242, 254, ${s.alpha * 0.9})`;
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+
         ctx.beginPath();
         ctx.arc(0, 0, s.size * 0.9, -Math.PI * 0.5, Math.PI * 0.1);
         ctx.strokeStyle = `rgba(255, 255, 255, ${s.alpha})`;
@@ -166,7 +179,7 @@ export function CustomCursorEffects() {
         }
       }
 
-      // 2. Draw Soul Motes / Sparks
+      // 2. Draw Soul Motes / Sparks (zero shadowBlur)
       for (let i = particles.current.length - 1; i >= 0; i--) {
         const p = particles.current[i];
         p.x += p.vx;
@@ -184,10 +197,6 @@ export function CustomCursorEffects() {
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.alpha);
         ctx.fillStyle = p.color;
-        ctx.shadowColor = p.color;
-        ctx.shadowBlur = 6;
-
-        // Draw diamond / starlet spark
         ctx.translate(p.x, p.y);
         ctx.rotate(p.rotation);
         ctx.beginPath();
@@ -197,23 +206,27 @@ export function CustomCursorEffects() {
         ctx.lineTo(-p.size * 0.6, 0);
         ctx.closePath();
         ctx.fill();
-
         ctx.restore();
+      }
+
+      // Stop the loop when idle so it uses 0% CPU/GPU during combat
+      if (slashes.current.length === 0 && particles.current.length === 0) {
+        isRunning = false;
+        animId = null;
+        return;
       }
 
       animId = requestAnimationFrame(render);
     };
 
-    animId = requestAnimationFrame(render);
-
     return () => {
-      cancelAnimationFrame(animId);
+      if (animId !== null) cancelAnimationFrame(animId);
       window.removeEventListener('resize', resize);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, []);
+  }, [enabled]);
 
   if (!enabled) return null;
 

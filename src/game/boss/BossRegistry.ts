@@ -1,8 +1,3 @@
-import type { BossAI } from './BossAI';
-import type { AbsoluteKnightAI } from './AbsoluteKnightAI';
-import type { MoonLordAI } from './MoonLordAI';
-import type { AuraEternaAI } from './AuraEternaAI';
-
 export interface BossMetadata {
   id: string;
   name: string;

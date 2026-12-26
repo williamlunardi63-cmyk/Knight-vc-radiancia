@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Timer, ShieldCheck, Swords, Flame } from 'lucide-react';
+import { Timer, Flame } from 'lucide-react';
 import { PantheonManager } from '../../game/pantheon/PantheonManager';
 
 export function PantheonTimer() {
-  const [timeFormatted, setTimeFormatted] = useState('00:00.00');
+  const timeRef = useRef<HTMLSpanElement>(null);
   const [bossInfo, setBossInfo] = useState(() => ({
     index: PantheonManager.getCurrentBossIndex() + 1,
     total: PantheonManager.getTotalBosses(),
@@ -12,20 +12,25 @@ export function PantheonTimer() {
   }));
 
   useEffect(() => {
-    let animId: number;
-    const update = () => {
-      if (PantheonManager.isActive()) {
-        setTimeFormatted(PantheonManager.getFormattedTime());
+    let lastBossIdx = PantheonManager.getCurrentBossIndex();
+    const tick = () => {
+      if (!PantheonManager.isActive()) return;
+      if (timeRef.current) {
+        timeRef.current.textContent = PantheonManager.getFormattedTime();
+      }
+      const curIdx = PantheonManager.getCurrentBossIndex();
+      if (curIdx !== lastBossIdx) {
+        lastBossIdx = curIdx;
         setBossInfo({
-          index: PantheonManager.getCurrentBossIndex() + 1,
+          index: curIdx + 1,
           total: PantheonManager.getTotalBosses(),
           metadata: PantheonManager.getCurrentBossMetadata()
         });
       }
-      animId = requestAnimationFrame(update);
     };
-    animId = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(animId);
+    tick();
+    const timerId = window.setInterval(tick, 85);
+    return () => window.clearInterval(timerId);
   }, []);
 
   if (!PantheonManager.isActive()) return null;
@@ -38,7 +43,7 @@ export function PantheonTimer() {
       exit={{ opacity: 0, y: 15 }}
       className="fixed bottom-3 right-3 z-40 select-none pointer-events-none"
     >
-      <div className="bg-slate-950/85 backdrop-blur-md border border-amber-500/40 rounded-xl px-3 py-1.5 shadow-[0_0_20px_rgba(0,0,0,0.8)] flex items-center gap-2.5 text-xs">
+      <div className="bg-slate-950/92 border border-amber-500/40 rounded-xl px-3 py-1.5 shadow-[0_0_20px_rgba(0,0,0,0.8)] flex items-center gap-2.5 text-xs">
         {/* Left: Flame & Boss Progress */}
         <div className="flex items-center gap-1.5 pr-2 border-r border-slate-800">
           <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -50,8 +55,8 @@ export function PantheonTimer() {
         {/* Center: Live Running Compact Timer */}
         <div className="flex items-center gap-1.5">
           <Timer className="w-3 h-3 text-slate-400 shrink-0" />
-          <span className="font-mono text-xs md:text-sm font-bold text-amber-300 tracking-wider tabular-nums">
-            {timeFormatted}
+          <span ref={timeRef} className="font-mono text-xs md:text-sm font-bold text-amber-300 tracking-wider tabular-nums">
+            00:00.00
           </span>
         </div>
 

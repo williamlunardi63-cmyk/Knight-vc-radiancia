@@ -1,5 +1,6 @@
 import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
 import { AudioManager } from '../../audio/AudioManager';
+import { drawAdditiveGlow, drawLayeredBeam, getVerticalGradientSprite, isLowFxMode } from '../graphics/GlowCache';
 
 // ============================================================================
 // 1. RAJADAS DE LUZ (Projéteis em linha)
@@ -62,9 +63,9 @@ export class AuraLightBurst {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     if (!this.active) return;
     const drawY = this.y - camY;
+    const lowFx = isLowFxMode();
 
     ctx.save();
-    // 1. Trailing Photon Dust & Sparkles
     for (let i = 0; i < this.trail.length; i++) {
       const t = this.trail[i];
       if (t.alpha <= 0) continue;
@@ -74,34 +75,42 @@ export class AuraLightBurst {
       ctx.arc(t.x, t.y - camY, t.size * ratio * 0.9, 0, Math.PI * 2);
       ctx.fill();
 
-      // Cosmic lavender edge aura
       ctx.fillStyle = `rgba(216, 180, 254, ${t.alpha * 0.3})`;
       ctx.beginPath();
       ctx.arc(t.x, t.y - camY, t.size * ratio * 1.4, 0, Math.PI * 2);
       ctx.fill();
     }
 
+    if (!lowFx) {
+      drawAdditiveGlow(ctx, this.x, drawY, this.radius * 2.5, '#fbbf24', 0.52);
+    }
+
     ctx.translate(this.x, drawY);
     ctx.rotate(this.angle);
 
-    // 2. Solar Corona Halo
     ctx.fillStyle = 'rgba(251, 191, 36, 0.45)';
     ctx.beginPath();
     ctx.ellipse(0, 0, this.length * 0.65, this.radius * 1.6, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 3. Sharp Diamond Javelin Body (Gleaming White Needle)
+    // Beveled diamond javelin
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.moveTo(this.length * 0.7, 0); // Tip pointing forward
+    ctx.moveTo(this.length * 0.7, 0);
     ctx.lineTo(0, -this.radius * 0.75);
-    ctx.lineTo(-this.length * 0.5, 0); // Tail
+    ctx.lineTo(-this.length * 0.5, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.moveTo(this.length * 0.7, 0);
+    ctx.lineTo(-this.length * 0.5, 0);
     ctx.lineTo(0, this.radius * 0.75);
     ctx.closePath();
     ctx.fill();
 
-    // 4. Golden Radiant Core Line
-    ctx.fillStyle = '#fef08a';
+    ctx.fillStyle = '#fde047';
     ctx.beginPath();
     ctx.moveTo(this.length * 0.5, 0);
     ctx.lineTo(0, -this.radius * 0.38);
@@ -110,7 +119,6 @@ export class AuraLightBurst {
     ctx.closePath();
     ctx.fill();
 
-    // 5. Cross-Ray Glint on Tip
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
     ctx.lineWidth = 1.8;
     const glint = 10 + Math.sin(this.pulseTime) * 3;
@@ -223,28 +231,27 @@ export class CelestialSpear {
     if (!this.active) return;
     const drawY = this.y - camY;
     const groundDrawY = this.targetY - camY;
+    const lowFx = isLowFxMode();
 
     ctx.save();
 
-    // 1. Overhead Telegraph Warning ("Observe o brilho no céu e fuja da queda")
     if (this.state === 'telegraph') {
       const prog = 1 - (this.telegraphTimer / this.telegraphMax);
 
-      // Vertical guide beam of warning light
       ctx.fillStyle = `rgba(254, 240, 138, ${0.12 + prog * 0.25})`;
       ctx.fillRect(this.x - 12 * prog, 0, 24 * prog, groundDrawY);
 
-      // Warning dash lines
-      ctx.strokeStyle = `rgba(255, 255, 255, ${0.3 + prog * 0.5})`;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([8, 6]);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.25 + prog * 0.45})`;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(this.x, 0);
       ctx.lineTo(this.x, groundDrawY);
       ctx.stroke();
-      ctx.setLineDash([]);
 
-      // Sky summoning rune circle
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, 28, 36 * prog + 12, '#fbbf24', 0.5 * prog);
+      }
+
       ctx.save();
       ctx.translate(this.x, 28);
       ctx.rotate(this.skyRuneRotation);
@@ -254,7 +261,6 @@ export class CelestialSpear {
       ctx.arc(0, 0, 22 * prog + 8, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Cross glyph in sky
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -265,7 +271,6 @@ export class CelestialSpear {
       ctx.stroke();
       ctx.restore();
 
-      // Ground impact target circle
       ctx.strokeStyle = `rgba(239, 68, 68, ${0.5 + prog * 0.5})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -273,29 +278,34 @@ export class CelestialSpear {
       ctx.stroke();
     }
 
-    // 2. Falling or Planted Spear
     if (this.state === 'falling' || this.state === 'planted') {
       const pulse = 1 + Math.sin(this.pulseTimer) * 0.15;
       const h = 92;
 
-      // Glow behind the spear
-      ctx.fillStyle = this.isPhase2 && this.plantedTimer < 1.0 ? 'rgba(239, 68, 68, 0.4)' : 'rgba(251, 191, 36, 0.35)';
-      ctx.beginPath();
-      ctx.ellipse(this.x, drawY - 45, 18 * pulse, 58 * pulse, 0, 0, Math.PI * 2);
-      ctx.fill();
+      if (!lowFx) {
+        const auraColor = this.isPhase2 && this.plantedTimer < 1.0 ? '#ef4444' : '#fbbf24';
+        drawAdditiveGlow(ctx, this.x, drawY - 42, 62 * pulse, auraColor, 0.48);
+      }
 
-      // Sharp golden sword blade
+      // Beveled left/right blade shading
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.moveTo(this.x, drawY + 10); // Tip into ground
-      ctx.lineTo(this.x + 12, drawY - 30);
-      ctx.lineTo(this.x + 16, drawY - h);
+      ctx.moveTo(this.x, drawY + 10);
+      ctx.lineTo(this.x, drawY - h);
       ctx.lineTo(this.x - 16, drawY - h);
       ctx.lineTo(this.x - 12, drawY - 30);
       ctx.closePath();
       ctx.fill();
 
-      // Golden crystal inner blade
+      ctx.fillStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.moveTo(this.x, drawY + 10);
+      ctx.lineTo(this.x + 12, drawY - 30);
+      ctx.lineTo(this.x + 16, drawY - h);
+      ctx.lineTo(this.x, drawY - h);
+      ctx.closePath();
+      ctx.fill();
+
       ctx.fillStyle = this.isPhase2 ? '#fed7aa' : '#fef08a';
       ctx.beginPath();
       ctx.moveTo(this.x, drawY);
@@ -306,7 +316,6 @@ export class CelestialSpear {
       ctx.closePath();
       ctx.fill();
 
-      // Ornate crossguard wings
       ctx.strokeStyle = '#f59e0b';
       ctx.lineWidth = 4;
       ctx.beginPath();
@@ -314,7 +323,6 @@ export class CelestialSpear {
       ctx.lineTo(this.x + 24, drawY - h + 14);
       ctx.stroke();
 
-      // Ground crack lines if planted
       if (this.state === 'planted') {
         ctx.strokeStyle = '#fef08a';
         ctx.lineWidth = 2;
@@ -325,7 +333,6 @@ export class CelestialSpear {
         ctx.lineTo(this.x + 22, drawY + 6);
         ctx.stroke();
 
-        // Phase 2 countdown pulse warning
         if (this.isPhase2 && this.plantedTimer < 1.0) {
           ctx.strokeStyle = '#ef4444';
           ctx.lineWidth = 2.5;
@@ -336,20 +343,32 @@ export class CelestialSpear {
       }
     }
 
-    // 3. Exploding Pillar of Divine Light (Phase 2)
     if (this.state === 'exploding') {
       const alpha = Math.max(0, this.explosionTimer / 0.55);
       const w = this.explosionWidth * (1.15 - alpha * 0.15);
 
-      // Outer light pillar
-      ctx.fillStyle = `rgba(251, 191, 36, ${alpha * 0.65})`;
-      ctx.fillRect(this.x - w / 2, drawY - this.explosionHeight, w, this.explosionHeight + 20);
+      if (!lowFx) {
+        drawLayeredBeam(
+          ctx,
+          this.x,
+          drawY + 20,
+          this.x,
+          drawY - this.explosionHeight,
+          w,
+          '#f59e0b',
+          '#fde047',
+          '#ffffff',
+          alpha
+        );
+        drawAdditiveGlow(ctx, this.x, drawY, w * 1.4, '#fef08a', alpha * 0.75);
+      } else {
+        ctx.fillStyle = `rgba(251, 191, 36, ${alpha * 0.65})`;
+        ctx.fillRect(this.x - w / 2, drawY - this.explosionHeight, w, this.explosionHeight + 20);
 
-      // Searing white core
-      ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
-      ctx.fillRect(this.x - (w * 0.45) / 2, drawY - this.explosionHeight, w * 0.45, this.explosionHeight + 20);
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
+        ctx.fillRect(this.x - (w * 0.45) / 2, drawY - this.explosionHeight, w * 0.45, this.explosionHeight + 20);
+      }
 
-      // Base shockwave
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.ellipse(this.x, drawY, w * 0.8, 16, 0, 0, Math.PI * 2);
@@ -491,27 +510,24 @@ export class LightSphereRain {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     if (!this.active) return;
     const drawY = this.y - camY;
+    const lowFx = isLowFxMode();
 
     ctx.save();
     if (!this.shockwaveActive) {
       const pulse = 1 + Math.sin(this.pulseTimer) * 0.2;
 
-      // Vertical comet light tail
-      ctx.fillStyle = 'rgba(254, 240, 138, 0.3)';
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, drawY, this.radius * 2.4 * pulse, '#fbbf24', 0.52);
+      }
+
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.32)';
       ctx.beginPath();
       ctx.moveTo(this.x - this.radius * 0.8, drawY);
-      ctx.lineTo(this.x, drawY - 55);
+      ctx.lineTo(this.x, drawY - 58);
       ctx.lineTo(this.x + this.radius * 0.8, drawY);
       ctx.closePath();
       ctx.fill();
 
-      // Outer radiant sun aura
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.5)';
-      ctx.beginPath();
-      ctx.arc(this.x, drawY, this.radius * 1.6 * pulse, 0, Math.PI * 2);
-      ctx.fill();
-
-      // White core
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.arc(this.x, drawY, this.radius * 0.95, 0, Math.PI * 2);
@@ -522,8 +538,10 @@ export class LightSphereRain {
       ctx.arc(this.x, drawY, this.radius * 0.55, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      // Expanding floor shockwave ring
       const alpha = Math.max(0, this.shockwaveTimer / 0.45);
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, this.groundImpactY - camY, Math.max(36, this.shockwaveRadius * 0.7), '#fde047', alpha * 0.5);
+      }
       ctx.strokeStyle = `rgba(254, 240, 138, ${alpha})`;
       ctx.lineWidth = 4;
       ctx.beginPath();
@@ -690,12 +708,17 @@ export class LightSpecter {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     if (!this.active) return;
     const drawY = this.y - camY;
+    const lowFx = isLowFxMode();
 
     ctx.save();
     if (!this.destroyed) {
+      if (!lowFx) {
+        const haloCol = this.proximityArmed ? '#ef4444' : (this.isPhase2 ? '#e879f9' : '#fbbf24');
+        drawAdditiveGlow(ctx, this.x, drawY - 4, 42, haloCol, 0.42);
+      }
+
       ctx.translate(this.x, drawY);
 
-      // Trailing after-wisps
       for (let i = 0; i < this.trail.length; i++) {
         const pt = this.trail[i];
         ctx.fillStyle = `rgba(254, 240, 138, ${(1 - i / this.trail.length) * 0.25})`;
@@ -704,10 +727,8 @@ export class LightSpecter {
         ctx.fill();
       }
 
-      // Wing flaps
       const wingFlap = Math.sin(this.wingAngle) * 0.45;
 
-      // Halo behind specter
       if (this.behavior === 'sentinel') {
         ctx.strokeStyle = 'rgba(234, 179, 8, 0.9)';
         ctx.lineWidth = 2.0;
@@ -721,43 +742,51 @@ export class LightSpecter {
         ctx.arc(0, -8, 20 * (1 - this.proximityDetonateTimer / 0.45) + 12, 0, Math.PI * 2);
         ctx.stroke();
       } else {
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.6)';
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.arc(0, -8, 16, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Crystalline wings (4 blades with rose-pink to gold gradient)
       for (const side of [-1, 1]) {
         ctx.save();
         ctx.rotate(side * (0.35 + wingFlap));
-        ctx.fillStyle = this.isPhase2 ? '#e879f9' : '#fef08a';
+        ctx.fillStyle = this.isPhase2 ? '#f0abfc' : '#fef08a';
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.quadraticCurveTo(side * 18, -14, side * 28, 0);
         ctx.quadraticCurveTo(side * 14, 10, 0, 0);
         ctx.closePath();
         ctx.fill();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(side * 11, -8, side * 16, 0);
+        ctx.quadraticCurveTo(side * 8, 5, 0, 0);
+        ctx.closePath();
+        ctx.fill();
         ctx.strokeStyle = '#f59e0b';
         ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(side * 18, -14, side * 28, 0);
+        ctx.quadraticCurveTo(side * 14, 10, 0, 0);
+        ctx.closePath();
         ctx.stroke();
         ctx.restore();
       }
 
-      // Dark void body with white cloak
       ctx.fillStyle = this.hitFlashTimer > 0 ? '#ffffff' : '#0f172a';
       ctx.beginPath();
       ctx.ellipse(0, 4, 9, 14, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Horned bone mask
       ctx.fillStyle = this.hitFlashTimer > 0 ? '#ffffff' : '#f8fafc';
       ctx.beginPath();
       ctx.ellipse(0, -6, 8, 10, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Mask curved horns
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2.2;
       ctx.beginPath();
@@ -767,31 +796,30 @@ export class LightSpecter {
       ctx.quadraticCurveTo(10, -20, 12, -26);
       ctx.stroke();
 
-      // Eye slits
       ctx.fillStyle = '#05070c';
       ctx.beginPath();
       ctx.ellipse(-3, -5, 1.8, 3.2, -0.2, 0, Math.PI * 2);
       ctx.ellipse(3, -5, 1.8, 3.2, 0.2, 0, Math.PI * 2);
       ctx.fill();
 
-      // Radiance spark in eyes
       ctx.fillStyle = '#fde047';
       ctx.beginPath();
       ctx.arc(-3, -5, 1.0, 0, Math.PI * 2);
       ctx.arc(3, -5, 1.0, 0, Math.PI * 2);
       ctx.fill();
-
     } else {
-      // 4-Pointed Radiant Cross Burst
       const alpha = Math.max(0, this.explosionTimer / 0.4);
       const r = 62 * (1.2 - alpha * 0.35);
+
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, drawY, r * 1.5, '#fde047', alpha * 0.8);
+      }
 
       ctx.fillStyle = `rgba(254, 240, 138, ${alpha * 0.75})`;
       ctx.beginPath();
       ctx.arc(this.x, drawY, r, 0, Math.PI * 2);
       ctx.fill();
 
-      // Radiant cross blades
       ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
       ctx.lineWidth = 5;
       ctx.beginPath();
@@ -882,11 +910,16 @@ export class RadiantVortex {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     if (!this.active) return;
     const drawY = this.y - camY;
+    const lowFx = isLowFxMode();
+
+    if (!lowFx) {
+      drawAdditiveGlow(ctx, this.x, drawY, 150, '#fbbf24', 0.45);
+      drawAdditiveGlow(ctx, this.x, drawY, 95, '#c084fc', 0.35);
+    }
 
     ctx.save();
     ctx.translate(this.x, drawY);
 
-    // 1. Concentric Sacred Alchemical Vortex Rings
     const rings = 5;
     for (let i = 0; i < rings; i++) {
       const r = ((this.radius / rings) * (i + 1) + (this.rotation * 22) % (this.radius / rings));
@@ -897,7 +930,6 @@ export class RadiantVortex {
       ctx.arc(0, 0, r, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Violet cosmic arms
       ctx.strokeStyle = `rgba(192, 132, 252, ${alpha * 0.6})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -905,17 +937,15 @@ export class RadiantVortex {
       ctx.stroke();
     }
 
-    // 2. Swirling Light Particles Inward
     for (const sp of this.swirlParticles) {
       const sx = Math.cos(sp.angle) * sp.r;
-      const sy = Math.sin(sp.angle) * (sp.r * 0.45); // Elliptical 3D perspective
+      const sy = Math.sin(sp.angle) * (sp.r * 0.45);
       ctx.fillStyle = sp.r > 150 ? 'rgba(254, 240, 138, 0.75)' : 'rgba(255, 255, 255, 0.9)';
       ctx.beginPath();
       ctx.arc(sx, sy, sp.size, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 3. Central Blinding Radiant Eye
     ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.beginPath();
     ctx.arc(0, 0, 52 + Math.sin(this.rotation * 3) * 10, 0, Math.PI * 2);
@@ -996,54 +1026,47 @@ export class FinalRay {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     if (!this.active) return;
     const topY = -camY - 50;
+    const lowFx = isLowFxMode();
 
     ctx.save();
     if (this.state === 'telegraph') {
-      // Converging solar beam warnings and vertical danger borders
       const progress = 1 - (this.telegraphTimer / 1.45);
 
-      // Searing zone tint
       ctx.fillStyle = `rgba(251, 191, 36, ${0.14 + progress * 0.3})`;
       ctx.fillRect(this.x - this.width / 2, topY, this.width, this.height);
 
-      // Warning laser borders
-      ctx.strokeStyle = `rgba(255, 255, 255, ${0.4 + progress * 0.6})`;
-      ctx.lineWidth = 3 + progress * 3;
-      ctx.setLineDash([14, 8]);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.34 + progress * 0.56})`;
+      ctx.lineWidth = 2.5 + progress * 2.5;
       ctx.beginPath();
       ctx.moveTo(this.x - this.width / 2, topY);
       ctx.lineTo(this.x - this.width / 2, topY + this.height);
       ctx.moveTo(this.x + this.width / 2, topY);
       ctx.lineTo(this.x + this.width / 2, topY + this.height);
       ctx.stroke();
-      ctx.setLineDash([]);
 
-      // Converging light motes inward
       for (let i = 0; i < 18; i++) {
         const my = topY + (i * 45) + (Math.sin(this.pulseTimer + i) * 10);
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(this.x - (this.width / 2) * (1 - progress * 0.4), my, 8, 3);
         ctx.fillRect(this.x + (this.width / 2) * (1 - progress * 0.4) - 8, my, 8, 3);
       }
-
     } else if (this.state === 'firing') {
-      // Colossal beam covering almost the entire central arena
       const progress = this.firingTimer / 1.85;
       const beamW = this.width * (0.9 + Math.sin(this.pulseTimer) * 0.1);
 
-      // Outer Solar Fire Flare
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, GAME_HEIGHT - 60 - camY, beamW * 0.9, '#fbbf24', Math.min(1, progress * 1.4) * 0.65);
+      }
+
       ctx.fillStyle = `rgba(251, 191, 36, ${Math.min(1, progress * 1.6) * 0.7})`;
       ctx.fillRect(this.x - beamW / 2, topY, beamW, this.height);
 
-      // Rose-gold/violet edge corona
       ctx.fillStyle = `rgba(217, 70, 239, ${Math.min(1, progress * 1.4) * 0.5})`;
       ctx.fillRect(this.x - (beamW * 0.8) / 2, topY, beamW * 0.8, this.height);
 
-      // Pure Incandescent White Annihilation Core
       ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, progress * 2.0) * 0.98})`;
       ctx.fillRect(this.x - (beamW * 0.45) / 2, topY, beamW * 0.45, this.height);
 
-      // Searing edge borders
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 5;
       ctx.beginPath();
@@ -1206,33 +1229,31 @@ export class AuraCrystal {
     const glowColor = isBlue ? 'rgba(56, 189, 248, 0.45)' : 'rgba(34, 197, 94, 0.45)';
     const pulse = 1 + Math.sin(this.pulseTimer) * 0.12;
 
-    // 1. Vertical Pillar Light Beacon (Indicating reachable crystal in arena)
-    const pillarGrad = ctx.createLinearGradient(0, -90, 0, 70);
-    pillarGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    pillarGrad.addColorStop(0.4, isBlue ? 'rgba(56, 189, 248, 0.28)' : 'rgba(74, 222, 128, 0.28)');
-    pillarGrad.addColorStop(0.6, isBlue ? 'rgba(224, 242, 254, 0.45)' : 'rgba(220, 252, 231, 0.45)');
-    pillarGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = pillarGrad;
-    ctx.fillRect(-8, -90, 16, 160);
+    // 1. Vertical Pillar Light Beacon (cached sprite)
+    const pillarSprite = getVerticalGradientSprite(
+      isBlue ? 'aura_pillar_blue' : 'aura_pillar_green',
+      [
+        [0, 'rgba(0, 0, 0, 0)'],
+        [0.4, isBlue ? 'rgba(56, 189, 248, 0.28)' : 'rgba(74, 222, 128, 0.28)'],
+        [0.6, isBlue ? 'rgba(224, 242, 254, 0.45)' : 'rgba(220, 252, 231, 0.45)'],
+        [1, 'rgba(0, 0, 0, 0)']
+      ]
+    );
+    if (pillarSprite) {
+      ctx.drawImage(pillarSprite, -8, -90, 16, 160);
+    }
 
-    // 2. Ambient Bloom Glow
-    const glowGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, 42 * pulse);
-    glowGrad.addColorStop(0, glowColor);
-    glowGrad.addColorStop(0.5, isBlue ? 'rgba(14, 165, 233, 0.25)' : 'rgba(74, 222, 128, 0.25)');
-    glowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = glowGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 42 * pulse, 0, Math.PI * 2);
-    ctx.fill();
+    // 2. Ambient Bloom Glow (cached sprite)
+    if (!isLowFxMode()) {
+      drawAdditiveGlow(ctx, 0, 0, 48 * pulse, mainColor, 0.55);
+    }
 
     // 3. Rotating Orbital Light Rings
-    ctx.strokeStyle = isBlue ? 'rgba(186, 230, 253, 0.65)' : 'rgba(187, 247, 208, 0.65)';
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = isBlue ? 'rgba(186, 230, 253, 0.55)' : 'rgba(187, 247, 208, 0.55)';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.ellipse(0, 0, 26 * pulse, 14 * pulse, this.pulseTimer * 0.6, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.setLineDash([]);
 
     // 4. Faceted Diamond Geometry
     const w = (this.width / 2) * pulse;
@@ -1479,14 +1500,20 @@ export class HomingCrystalBolt {
 
     // 2. Radiant Comet Head
     ctx.globalAlpha = 1.0;
-    const headGrad = ctx.createRadialGradient(this.x, drawY, 2, this.x, drawY, 20);
-    headGrad.addColorStop(0, coreColor);
-    headGrad.addColorStop(0.4, mainColor);
-    headGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = headGrad;
-    ctx.beginPath();
-    ctx.arc(this.x, drawY, 20, 0, Math.PI * 2);
-    ctx.fill();
+    if (!isLowFxMode()) {
+      drawAdditiveGlow(ctx, this.x, drawY, 32, mainColor, 0.72);
+    } else {
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = mainColor;
+      ctx.beginPath();
+      ctx.arc(this.x, drawY, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      ctx.arc(this.x, drawY, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1.0;
+    }
 
     // 3. Sharp Diamond Core
     ctx.save();

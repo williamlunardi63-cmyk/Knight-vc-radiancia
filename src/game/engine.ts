@@ -4,22 +4,19 @@ import { AudioManager } from '../audio/AudioManager';
 import { CharmManager } from '../charms/manager';
 import { ComputedCharmModifiers } from '../charms/types';
 import { AbilityManager } from './abilities';
-import { BossAI } from './boss/BossAI';
-import { AbsoluteKnightAI } from './boss/AbsoluteKnightAI';
-import { MoonLordAI } from './boss/MoonLordAI';
-import { AuraEternaAI } from './boss/AuraEternaAI';
 import { BossManager } from './boss/BossRegistry';
-import { AbsoluteKnightArena } from './boss/AbsoluteKnightArena';
-import { ArenaManager } from './boss/ArenaManager';
-import { AuraEternaArena } from './boss/AuraEternaArena';
-import { MoonLordArena } from './boss/MoonLordArena';
+import { BaseBoss } from './boss/BaseBoss';
+import type { BossArena, BossEncounter } from './boss/BossFactory';
+import { lineIntersectsRect } from './boss/BossShared';
 import { drawSelectedBackground } from './backgrounds';
-import { BossPhase, BossAttackType, BOSS_TOTAL_HEALTH } from './boss/types';
+import { BossPhase } from './boss/types';
 import { DamageSystem } from './damage/DamageSystem';
-import { ParrySystem } from './boss/ParrySystem';
 import { CombatFxManager } from './combatFx';
-import { SettingsManager } from './settings';
+import { SettingsManager, KnightSkinMode } from './settings';
 import { PantheonManager } from './pantheon/PantheonManager';
+import { drawAdditiveGlow, drawForegroundFrame, getHorizontalGradientSprite, getMaskSprite, getVerticalGradientSprite, getVignetteSprite, runWithFxScope } from './graphics/GlowCache';
+import { OnDemandLifecycle } from './OnDemandLifecycle';
+import { drawPlayerEntity, drawPlayerHitboxEntity } from './graphics/PlayerRenderer';
 
 import { VideoRecorder } from '../utils/videoRecorder';
 
@@ -68,42 +65,10 @@ export type GameState = {
   playerInvulnReason: string;
   bossInvulnerable: boolean;
   bossInvulnTimer: number;
+  bossName?: string;
+  bossTitle?: string;
+  bossTheme?: string;
 };
-
-function segmentsIntersect(
-  p0_x: number, p0_y: number, p1_x: number, p1_y: number,
-  p2_x: number, p2_y: number, p3_x: number, p3_y: number
-): boolean {
-  const s1_x = p1_x - p0_x;
-  const s1_y = p1_y - p0_y;
-  const s2_x = p3_x - p2_x;
-  const s2_y = p3_y - p2_y;
-
-  const denom = -s2_x * s1_y + s1_x * s2_y;
-  if (Math.abs(denom) < 0.0001) return false;
-
-  const s = (-s1_y * (p0_x - p2_x) + s1_x * (p0_y - p2_y)) / denom;
-  const t = ( s2_x * (p0_y - p2_y) - s2_y * (p0_x - p2_x)) / denom;
-
-  return s >= 0 && s <= 1 && t >= 0 && t <= 1;
-}
-
-function lineSegmentIntersectsRect(
-  x1: number, y1: number, x2: number, y2: number,
-  rx: number, ry: number, rw: number, rh: number
-): boolean {
-  // Check if either end point is inside
-  if (x1 >= rx && x1 <= rx + rw && y1 >= ry && y1 <= ry + rh) return true;
-  if (x2 >= rx && x2 <= rx + rw && y2 >= ry && y2 <= ry + rh) return true;
-
-  // Check 4 edges
-  if (segmentsIntersect(x1, y1, x2, y2, rx, ry, rx + rw, ry)) return true;
-  if (segmentsIntersect(x1, y1, x2, y2, rx + rw, ry, rx + rw, ry + rh)) return true;
-  if (segmentsIntersect(x1, y1, x2, y2, rx + rw, ry + rh, rx, ry + rh)) return true;
-  if (segmentsIntersect(x1, y1, x2, y2, rx, ry + rh, rx, ry)) return true;
-
-  return false;
-}
 
 export function rectIntersect(r1: { x: number; y: number; w: number; h: number }, r2: { x: number; y: number; w: number; h: number }) {
   return !(r2.x > r1.x + r1.w || 
@@ -132,10 +97,9 @@ export class Particle {
     if (this.life <= 0 || this.x < -40 || this.x > GAME_WIDTH + 40 || this.y < -4000 || this.y > GAME_HEIGHT + 100) return;
     const alpha = Math.max(0, this.life / this.maxLife);
     if (alpha <= 0.01) return;
-    ctx.save();
     ctx.globalAlpha = alpha;
     ctx.fillStyle = this.color;
-    
+
     if (this.shape === 'circle' || this.shape === 'spore') {
       ctx.beginPath();
       ctx.arc(this.x, this.y, this.size / 2, 0, Math.PI * 2);
@@ -147,7 +111,6 @@ export class Particle {
     } else {
       ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
     }
-    ctx.restore();
   }
 }
 
@@ -179,610 +142,7 @@ export class PlayerHitbox {
   }
 
   draw(ctx: CanvasRenderingContext2D) {
-    if (!this.active || this.x + this.w < -100 || this.x > GAME_WIDTH + 100) return;
-    ctx.save();
-    const progress = this.timer / this.maxTime;
-    const alpha = Math.max(0, 1 - progress);
-    
-    if (this.type === 'nail_side') {
-      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing * visualScale, visualScale);
-      
-      // Sinergia Ferrão Longo + Marca do Orgulho (Proporção elegante e equilibrada)
-      if (this.scale >= 1.25) {
-        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.65})`;
-        ctx.lineWidth = 14 * (1 - progress * 0.35);
-        ctx.shadowColor = '#60a5fa';
-        ctx.shadowBlur = 12;
-        ctx.beginPath();
-        ctx.arc(-10, 0, 50, -Math.PI * 0.46, Math.PI * 0.46, false);
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-      }
-
-      // 1. Corpo em Crescente da Lâmina (Design Nítido e Clássico de Hollow Knight)
-      const bladeGrad = ctx.createLinearGradient(-10, -40, 38, 40);
-      bladeGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
-      bladeGrad.addColorStop(0.5, `rgba(241, 245, 249, ${alpha * 0.92})`);
-      bladeGrad.addColorStop(1, `rgba(186, 230, 253, ${alpha * 0.85})`);
-      
-      ctx.fillStyle = bladeGrad;
-      ctx.beginPath();
-      ctx.arc(-8, 0, 45, -Math.PI * 0.44, Math.PI * 0.44, false);
-      ctx.arc(-18, 0, 36, Math.PI * 0.40, -Math.PI * 0.40, true);
-      ctx.closePath();
-      ctx.fill();
-
-      // Borda afiada luminosa
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
-      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
-      ctx.beginPath();
-      ctx.arc(-8, 0, 45, -Math.PI * 0.44, Math.PI * 0.44, false);
-      ctx.stroke();
-
-      // Linhas de velocidade aerodinâmicas (Speed Streaks)
-      ctx.strokeStyle = `rgba(224, 242, 254, ${alpha * 0.75})`;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(-8, 0, 49, -Math.PI * 0.36, Math.PI * 0.36, false);
-      ctx.stroke();
-
-      // Faísca cintilante na ponta do golpe
-      ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-      ctx.beginPath();
-      ctx.arc(36, 0, 6 * (1 - progress), 0, Math.PI * 2);
-      ctx.fill();
-
-    } else if (this.type === 'nail_slash_2') {
-      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing * visualScale, visualScale);
-      
-      if (this.scale >= 1.25) {
-        ctx.strokeStyle = `rgba(147, 197, 253, ${alpha * 0.7})`;
-        ctx.lineWidth = 15 * (1 - progress * 0.35);
-        ctx.shadowColor = '#93c5fd';
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        ctx.arc(-6, 6, 52, Math.PI * 0.36, -Math.PI * 0.56, true);
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-      }
-
-      // Corte Ascendente em Crescente Invertido (Backhand Arc)
-      const slash2Grad = ctx.createLinearGradient(-10, 30, 35, -35);
-      slash2Grad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
-      slash2Grad.addColorStop(0.5, `rgba(224, 242, 254, ${alpha * 0.92})`);
-      slash2Grad.addColorStop(1, `rgba(56, 189, 248, ${alpha * 0.85})`);
-
-      ctx.fillStyle = slash2Grad;
-      ctx.beginPath();
-      ctx.arc(-6, 6, 46, Math.PI * 0.34, -Math.PI * 0.54, true);
-      ctx.arc(-16, 6, 36, -Math.PI * 0.50, Math.PI * 0.30, false);
-      ctx.closePath();
-      ctx.fill();
-
-      // Borda branca pura
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
-      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
-      ctx.beginPath();
-      ctx.arc(-6, 6, 46, Math.PI * 0.34, -Math.PI * 0.54, true);
-      ctx.stroke();
-
-      // Linha de rastro etéreo azul
-      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha * 0.8})`;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(-6, 6, 50, Math.PI * 0.28, -Math.PI * 0.48, true);
-      ctx.stroke();
-
-      // Faísca ascendente
-      ctx.fillStyle = `rgba(224, 242, 254, ${alpha})`;
-      ctx.beginPath();
-      ctx.arc(28, -25, 6 * (1 - progress), 0, Math.PI * 2);
-      ctx.fill();
-
-    } else if (this.type === 'nail_finisher') {
-      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing * visualScale, visualScale);
-      
-      // Golpe Finalizador Pesado - Crescente Dourado Radiante
-      const finGrad = ctx.createLinearGradient(-15, -35, 45, 35);
-      finGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
-      finGrad.addColorStop(0.4, `rgba(254, 240, 138, ${alpha * 0.95})`);
-      finGrad.addColorStop(1, `rgba(245, 158, 11, ${alpha * 0.85})`);
-
-      ctx.fillStyle = finGrad;
-      ctx.beginPath();
-      ctx.arc(-10, 0, 55, -Math.PI * 0.50, Math.PI * 0.50, false);
-      ctx.arc(-22, 0, 42, Math.PI * 0.46, -Math.PI * 0.46, true);
-      ctx.closePath();
-      ctx.fill();
-
-      // Borda dourada com brilho divino
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
-      ctx.lineWidth = 4 * (1 - progress * 0.35);
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.arc(-10, 0, 55, -Math.PI * 0.50, Math.PI * 0.50, false);
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-
-      // Arco de velocidade radiante
-      ctx.strokeStyle = `rgba(253, 224, 71, ${alpha * 0.85})`;
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(-10, 0, 60, -Math.PI * 0.42, Math.PI * 0.42, false);
-      ctx.stroke();
-
-      // Explosão de faísca no impacto do corte pesado
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(44, 0, 9 * (1 - progress), 0, Math.PI * 2);
-      ctx.fill();
-
-    } else if (this.type === 'nail_up') {
-      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(visualScale, visualScale);
-      
-      if (this.scale >= 1.25) {
-        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.65})`;
-        ctx.lineWidth = 14 * (1 - progress * 0.35);
-        ctx.shadowColor = '#60a5fa';
-        ctx.shadowBlur = 12;
-        ctx.beginPath();
-        ctx.arc(0, 8, 54, -Math.PI * 0.96, -Math.PI * 0.04, false);
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-      }
-
-      // Corte para Cima em Crescente Celeste
-      const upGrad = ctx.createLinearGradient(-35, 10, 35, -45);
-      upGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
-      upGrad.addColorStop(0.5, `rgba(241, 245, 249, ${alpha * 0.92})`);
-      upGrad.addColorStop(1, `rgba(186, 230, 253, ${alpha * 0.85})`);
-
-      ctx.fillStyle = upGrad;
-      ctx.beginPath();
-      ctx.arc(0, 8, 48, -Math.PI * 0.94, -Math.PI * 0.06, false);
-      ctx.arc(0, 18, 38, -Math.PI * 0.10, -Math.PI * 0.90, true);
-      ctx.closePath();
-      ctx.fill();
-
-      // Borda do topo
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
-      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
-      ctx.beginPath();
-      ctx.arc(0, 8, 48, -Math.PI * 0.94, -Math.PI * 0.06, false);
-      ctx.stroke();
-
-      // Rastro de velocidade superior
-      ctx.strokeStyle = `rgba(203, 213, 225, ${alpha * 0.8})`;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(0, 8, 52, -Math.PI * 0.84, -Math.PI * 0.16, false);
-      ctx.stroke();
-
-      // Faísca ascendente no ápice
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(0, -38, 6 * (1 - progress), 0, Math.PI * 2);
-      ctx.fill();
-
-    } else if (this.type === 'nail_down') {
-      const visualScale = Math.min(1.42, Math.max(0.85, this.scale));
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(visualScale, visualScale);
-      
-      if (this.scale >= 1.25) {
-        ctx.strokeStyle = `rgba(96, 165, 250, ${alpha * 0.65})`;
-        ctx.lineWidth = 14 * (1 - progress * 0.35);
-        ctx.shadowColor = '#60a5fa';
-        ctx.shadowBlur = 12;
-        ctx.beginPath();
-        ctx.arc(0, -8, 52, Math.PI * 0.04, Math.PI * 0.96, false);
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-      }
-
-      // Corte para Baixo (Pogo Strike) em Crescente Descendente
-      const downGrad = ctx.createLinearGradient(-35, -10, 35, 45);
-      downGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
-      downGrad.addColorStop(0.5, `rgba(241, 245, 249, ${alpha * 0.92})`);
-      downGrad.addColorStop(1, `rgba(186, 230, 253, ${alpha * 0.85})`);
-
-      ctx.fillStyle = downGrad;
-      ctx.beginPath();
-      ctx.arc(0, -8, 46, Math.PI * 0.06, Math.PI * 0.94, false);
-      ctx.arc(0, -18, 36, Math.PI * 0.90, Math.PI * 0.10, true);
-      ctx.closePath();
-      ctx.fill();
-
-      // Borda inferior
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
-      ctx.lineWidth = 3.5 * (1 - progress * 0.4);
-      ctx.beginPath();
-      ctx.arc(0, -8, 46, Math.PI * 0.06, Math.PI * 0.94, false);
-      ctx.stroke();
-
-      // Rastro de velocidade do pogo
-      ctx.strokeStyle = `rgba(203, 213, 225, ${alpha * 0.8})`;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(0, -8, 50, Math.PI * 0.16, Math.PI * 0.84, false);
-      ctx.stroke();
-
-    } else if (this.type === 'grubberfly_beam') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing, 1);
-      ctx.fillStyle = `rgba(254, 240, 138, ${alpha * 0.85})`;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, this.w / 2, this.h / 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-    } else if (this.type === 'spell_soul') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing, 1);
-      
-      // Authentic Hollow Knight Shamanic Soul Visage / Shade Soul
-      const pulse = Math.sin(this.timer * 28) * 3;
-      
-      // 1. Deep Void Outer Corona
-      const soulGrad = ctx.createRadialGradient(15, 0, 4, -10, 0, this.w / 2 + 16);
-      soulGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
-      soulGrad.addColorStop(0.25, `rgba(216, 180, 254, ${alpha * 0.9})`);
-      soulGrad.addColorStop(0.55, `rgba(147, 51, 234, ${alpha * 0.65})`);
-      soulGrad.addColorStop(0.85, `rgba(30, 27, 75, ${alpha * 0.4})`);
-      soulGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-
-      ctx.fillStyle = soulGrad;
-      ctx.shadowColor = '#c084fc';
-      ctx.shadowBlur = 24;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, this.w / 2 + pulse, this.h / 2 + pulse * 0.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 2. Trailing Undulating Shamanic Mantle & Ribbons
-      ctx.shadowBlur = 0;
-      for (let t = 0; t < 4; t++) {
-        const ribbonY = (t - 1.5) * 7;
-        const wave = Math.sin(this.timer * 32 + t * 1.6) * 11;
-        ctx.strokeStyle = t % 2 === 0 ? `rgba(192, 132, 252, ${alpha * 0.85})` : `rgba(248, 250, 252, ${alpha * 0.9})`;
-        ctx.lineWidth = 4.5 - t * 0.6;
-        ctx.beginPath();
-        ctx.moveTo(-10, ribbonY);
-        ctx.bezierCurveTo(-this.w * 0.35, ribbonY + wave, -this.w * 0.65, ribbonY - wave * 1.2, -this.w * 0.95, ribbonY + wave * 0.8);
-        ctx.stroke();
-      }
-
-      // 3. Shamanic Spirit Mask Core (Snail Shaman Skull Profile)
-      ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.96})`;
-      ctx.beginPath();
-      ctx.ellipse(12, 0, this.w * 0.3, this.h * 0.35, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Mask Horns / Shell Crest
-      ctx.beginPath();
-      ctx.moveTo(10, -12);
-      ctx.quadraticCurveTo(18, -20, 26, -16);
-      ctx.quadraticCurveTo(20, -10, 16, -6);
-      ctx.moveTo(10, 12);
-      ctx.quadraticCurveTo(18, 20, 26, 16);
-      ctx.quadraticCurveTo(20, 10, 16, 6);
-      ctx.fill();
-
-      // 4. Piercing Void Hollow Eyes
-      ctx.fillStyle = '#09090b';
-      ctx.beginPath();
-      ctx.ellipse(16, -5.5, 4.5, 6.5, -0.25, 0, Math.PI * 2);
-      ctx.ellipse(16, 5.5, 4.5, 6.5, 0.25, 0, Math.PI * 2);
-      ctx.fill();
-
-      // White Glint inside Void Eyes
-      ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-      ctx.beginPath();
-      ctx.arc(17.5, -5.5, 1.2, 0, Math.PI * 2);
-      ctx.arc(17.5, 5.5, 1.2, 0, Math.PI * 2);
-      ctx.fill();
-
-    } else if (this.type === 'spell_shriek') {
-      ctx.save();
-      const cx = this.x + this.w / 2;
-      const cy = this.y + this.h / 2;
-      
-      // Authentic Howling Wraiths / Abyss Shriek (Ascending Screaming Souls)
-      const grad = ctx.createRadialGradient(cx, cy + 30, 15, cx, cy - 20, this.w * 0.85);
-      grad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.95})`);
-      grad.addColorStop(0.3, `rgba(192, 132, 252, ${alpha * 0.8})`);
-      grad.addColorStop(0.65, `rgba(107, 33, 168, ${alpha * 0.55})`);
-      grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-      
-      ctx.fillStyle = grad;
-      ctx.shadowColor = '#c084fc';
-      ctx.shadowBlur = 30;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, this.w / 2 * (0.85 + Math.sin(this.timer * 25) * 0.15), this.h / 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Ascending Spirit Pillars
-      ctx.shadowBlur = 0;
-      for (let i = -2; i <= 2; i++) {
-        const xOffset = i * (this.w / 5);
-        const wave = Math.sin(this.timer * 35 + i * 1.5) * 16;
-        ctx.strokeStyle = i % 2 === 0 ? `rgba(255, 255, 255, ${alpha * 0.9})` : `rgba(216, 180, 254, ${alpha * 0.75})`;
-        ctx.lineWidth = 4.5;
-        ctx.beginPath();
-        ctx.moveTo(cx + xOffset, cy + this.h / 2);
-        ctx.bezierCurveTo(
-          cx + xOffset + wave, cy + 20,
-          cx + xOffset - wave, cy - this.h / 3,
-          cx + xOffset + wave * 0.8, cy - this.h / 2 - 30
-        );
-        ctx.stroke();
-
-        // Screaming Spirit Mask at the top of each pillar
-        const topY = cy - this.h / 2 + Math.abs(i) * 18 - 15;
-        ctx.fillStyle = `rgba(248, 250, 252, ${alpha * 0.92})`;
-        ctx.beginPath();
-        ctx.ellipse(cx + xOffset, topY, 12, 18, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Hollow howling mouth & eyes
-        ctx.fillStyle = '#09090b';
-        ctx.beginPath();
-        ctx.ellipse(cx + xOffset - 4, topY - 3, 2.5, 4.5, 0, 0, Math.PI * 2);
-        ctx.ellipse(cx + xOffset + 4, topY - 3, 2.5, 4.5, 0, 0, Math.PI * 2);
-        ctx.ellipse(cx + xOffset, topY + 6, 3.5, 6, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      ctx.restore();
-
-    } else if (this.type === 'dream_nail_slash') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.scale(this.facing * this.scale, this.scale);
-
-      // Radiant Dream Essence sweep arc (Pink + Gold with ethereal flower petals)
-      const arcR = 58 * (1 + progress * 0.25);
-
-      // Outer shimmering dream aura
-      ctx.strokeStyle = `rgba(244, 114, 182, ${alpha * 0.9})`;
-      ctx.lineWidth = 26 * (1 - progress * 0.6);
-      ctx.shadowColor = '#f472b6';
-      ctx.shadowBlur = 24;
-      ctx.beginPath();
-      ctx.arc(-15, 0, arcR + 10, -Math.PI * 0.52, Math.PI * 0.52, false);
-      ctx.stroke();
-
-      // Golden core crescent
-      ctx.strokeStyle = `rgba(253, 224, 71, ${alpha * 0.95})`;
-      ctx.lineWidth = 14 * (1 - progress * 0.5);
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.arc(-15, 0, arcR, -Math.PI * 0.48, Math.PI * 0.48, false);
-      ctx.stroke();
-
-      // Pure white razor-sharp dream cut
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
-      ctx.lineWidth = 5;
-      ctx.shadowBlur = 0;
-      ctx.beginPath();
-      ctx.arc(-15, 0, arcR + 4, -Math.PI * 0.42, Math.PI * 0.42, false);
-      ctx.stroke();
-
-      // Orbiting dream flower sparks
-      for (let p = -2; p <= 2; p++) {
-        const pAngle = p * 0.35;
-        const px = -15 + Math.cos(pAngle) * (arcR + 12);
-        const py = Math.sin(pAngle) * (arcR + 12);
-        ctx.fillStyle = p % 2 === 0 ? `rgba(254, 240, 138, ${alpha})` : `rgba(244, 114, 182, ${alpha})`;
-        ctx.beginPath();
-        ctx.arc(px, py, 4.5 * (1 - progress), 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-    } else if (this.type === 'fluke_maggot') {
-      ctx.fillStyle = '#f59e0b';
-      ctx.beginPath();
-      ctx.arc(this.x + this.w/2, this.y + this.h/2, 8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#78350f';
-      ctx.stroke();
-
-    } else if (this.type === 'minion_fireball') {
-      ctx.fillStyle = '#f43f5e';
-      ctx.beginPath();
-      ctx.arc(this.x + this.w/2, this.y + this.h/2, 7, 0, Math.PI * 2);
-      ctx.fill();
-
-    } else if (this.type === 'desolate_dive_impact') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      const ringR = (this.w / 2) * (0.2 + progress * 0.8);
-
-      // Glowing cyan-white shockwave ring
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
-      ctx.lineWidth = 10 * (1 - progress);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, ringR, ringR * 0.45, 0, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Translucent inner soul flash
-      ctx.fillStyle = `rgba(192, 132, 252, ${alpha * 0.35})`;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, ringR * 0.85, ringR * 0.38, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Energy spikes erupting upward
-      ctx.strokeStyle = `rgba(224, 242, 254, ${alpha * 0.8})`;
-      ctx.lineWidth = 3;
-      const spikeCount = 6;
-      for (let i = 0; i < spikeCount; i++) {
-        const sx = -ringR * 0.8 + (i / (spikeCount - 1)) * (ringR * 1.6);
-        const sh = 35 * Math.sin((i / (spikeCount - 1)) * Math.PI) * (1 - progress);
-        ctx.beginPath();
-        ctx.moveTo(sx, 0);
-        ctx.lineTo(sx, -sh);
-        ctx.stroke();
-      }
-
-    } else if (this.type === 'descending_dark_impact') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      const darkR = (this.w / 2) * (0.2 + progress * 0.8);
-
-      // Deep obsidian void base
-      ctx.fillStyle = `rgba(2, 6, 23, ${alpha * 0.92})`;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, darkR, darkR * 0.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Outer purple shadow boundary
-      ctx.strokeStyle = `rgba(168, 85, 247, ${alpha * 0.95})`;
-      ctx.lineWidth = 12 * (1 - progress);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, darkR, darkR * 0.5, 0, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Ascending Void Pillars
-      const pillarProg = Math.sin(progress * Math.PI);
-      const pillarH = 150 * pillarProg;
-      
-      // Central massive dark pillar
-      ctx.fillStyle = `rgba(15, 23, 42, ${alpha * 0.95})`;
-      ctx.fillRect(-22, -pillarH, 44, pillarH);
-      ctx.strokeStyle = `rgba(192, 132, 252, ${alpha})`;
-      ctx.lineWidth = 3;
-      ctx.strokeRect(-22, -pillarH, 44, pillarH);
-
-      // Left & Right flanking void tendril pillars
-      const sideH = 110 * pillarProg;
-      ctx.fillStyle = `rgba(30, 41, 59, ${alpha * 0.85})`;
-      ctx.fillRect(-darkR * 0.65 - 15, -sideH, 30, sideH);
-      ctx.fillRect(darkR * 0.65 - 15, -sideH, 30, sideH);
-      ctx.strokeStyle = `rgba(147, 51, 234, ${alpha * 0.8})`;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(-darkR * 0.65 - 15, -sideH, 30, sideH);
-      ctx.strokeRect(darkR * 0.65 - 15, -sideH, 30, sideH);
-
-    } else if (this.type === 'cursor_slash') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      ctx.rotate(this.facing);
-
-      // Hollow Knight style sharp knife slash arc
-      const slashRadius = 38 + progress * 14;
-      
-      // Outer slash edge glow
-      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha * 0.95})`;
-      ctx.lineWidth = 16 * (1 - progress * 0.5);
-      ctx.shadowColor = '#38bdf8';
-      ctx.shadowBlur = 18;
-      ctx.beginPath();
-      ctx.arc(0, 0, slashRadius, -Math.PI * 0.75, Math.PI * 0.75, false);
-      ctx.stroke();
-
-      // Sharp pure-white blade core
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.98})`;
-      ctx.lineWidth = 6 * (1 - progress * 0.4);
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 8;
-      ctx.beginPath();
-      ctx.arc(0, 0, slashRadius, -Math.PI * 0.65, Math.PI * 0.65, false);
-      ctx.stroke();
-
-      // Knife blade silhouette trail
-      const bladeLen = 42 * (1 - progress * 0.3);
-      ctx.fillStyle = `rgba(240, 249, 255, ${alpha * 0.9})`;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(Math.cos(0.4) * bladeLen, Math.sin(0.4) * bladeLen);
-      ctx.lineTo(Math.cos(0) * (bladeLen + 8), 0);
-      ctx.lineTo(Math.cos(-0.4) * bladeLen, Math.sin(-0.4) * bladeLen);
-      ctx.closePath();
-      ctx.fill();
-
-      // Gleaming razor tip spark
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(Math.cos(0.5) * slashRadius, Math.sin(0.5) * slashRadius, 5 * (1 - progress), 0, Math.PI * 2);
-      ctx.fill();
-
-    } else if (this.type === 'cursor_homing_missile') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      const angle = Math.atan2(this.vy, this.vx);
-      ctx.rotate(angle);
-
-      // Ethereal Homing Soul Comet Core
-      const coreGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
-      coreGrad.addColorStop(0, `rgba(255, 255, 255, ${alpha * 0.98})`);
-      coreGrad.addColorStop(0.35, `rgba(56, 189, 248, ${alpha * 0.95})`);
-      coreGrad.addColorStop(0.7, `rgba(168, 85, 247, ${alpha * 0.8})`);
-      coreGrad.addColorStop(1, 'rgba(147, 51, 234, 0)');
-
-      ctx.fillStyle = coreGrad;
-      ctx.beginPath();
-      ctx.ellipse(2, 0, 28, 16, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Brilliant Soul Star Core
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(6, 0, 6, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Dynamic Waving Comet Soul Ribbons
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha * 0.9})`;
-      ctx.beginPath();
-      ctx.moveTo(-4, 0);
-      ctx.quadraticCurveTo(-28, Math.sin(this.timer * 35) * 12, -54, Math.sin(this.timer * 35 + 1) * 20);
-      ctx.stroke();
-
-      ctx.strokeStyle = `rgba(192, 132, 252, ${alpha * 0.9})`;
-      ctx.beginPath();
-      ctx.moveTo(-4, 0);
-      ctx.quadraticCurveTo(-28, -Math.sin(this.timer * 35) * 12, -54, -Math.sin(this.timer * 35 + 1) * 20);
-      ctx.stroke();
-
-    } else if (this.type === 'cursor_ground_wave_left' || this.type === 'cursor_ground_wave_right') {
-      ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-      const dir = this.type === 'cursor_ground_wave_right' ? 1 : -1;
-      ctx.scale(dir, 1);
-
-      // Surging seismic blade erupting from floor
-      const waveGrad = ctx.createLinearGradient(-30, 40, 40, -60);
-      waveGrad.addColorStop(0, `rgba(15, 23, 42, ${alpha * 0.95})`);
-      waveGrad.addColorStop(0.5, `rgba(147, 51, 234, ${alpha * 0.85})`);
-      waveGrad.addColorStop(0.85, `rgba(255, 255, 255, ${alpha * 0.95})`);
-      waveGrad.addColorStop(1, `rgba(192, 132, 252, ${alpha * 0.9})`);
-
-      ctx.fillStyle = waveGrad;
-      ctx.beginPath();
-      ctx.moveTo(-35, 45);
-      ctx.lineTo(25, 45);
-      ctx.lineTo(45, -40);
-      ctx.quadraticCurveTo(15, -65, -15, -20);
-      ctx.closePath();
-      ctx.fill();
-
-      // Sharp white crest
-      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
-      ctx.lineWidth = 4;
-      ctx.shadowColor = '#c084fc';
-      ctx.shadowBlur = 18;
-      ctx.beginPath();
-      ctx.moveTo(-15, -20);
-      ctx.quadraticCurveTo(15, -65, 45, -40);
-      ctx.stroke();
-    }
-
-    ctx.restore();
+    drawPlayerHitboxEntity(ctx, this);
   }
 }
 
@@ -803,6 +163,15 @@ export class Player {
   isGrounded = false;
   hasDoubleJump = true;
   canDash = true;
+
+  // Precision Platforming Timers (Coyote Time & Input Buffers)
+  coyoteTimer = 0;
+  jumpBufferTimer = 0;
+  dashBufferTimer = 0;
+  attackBufferTimer = 0;
+  spellBufferTimer = 0;
+  diveBufferTimer = 0;
+  wasJumpHeld = false;
   
   // State Machine
   state: PlayerState = PlayerState.NORMAL;
@@ -847,10 +216,18 @@ export class Player {
   // Timers & Stats
   doubleJumpAnimTimer = 0;
   attackAnimTimer = 0;
+  attackAnimDuration = 0.20;
   hitImpactAnimTimer = 0;
   pogoRecoilAnimTimer = 0;
   attackType = 'nail_side';
   timeSinceLastHit = 0;
+
+  // Fluid Procedural Animation State
+  animTime = 0;
+  runBlend = 0;
+  landAnimTimer = 0;
+  turnAnimTimer = 0;
+  prevFacing = 1;
 
   // Squash & Stretch Kinematics
   squashX = 1.0;
@@ -880,11 +257,7 @@ export class Player {
   // Orbitals & Minions state
   dreamshieldAngle = 0;
   grimmchildTimer = 0;
-  weaverSpiders: { x: number; y: number; vx: number; jumpTimer: number }[] = [
-    { x: GAME_WIDTH / 2 - 50, y: GAME_HEIGHT - 60, vx: 120, jumpTimer: 1.0 },
-    { x: GAME_WIDTH / 2, y: GAME_HEIGHT - 60, vx: -140, jumpTimer: 1.5 },
-    { x: GAME_WIDTH / 2 + 50, y: GAME_HEIGHT - 60, vx: 130, jumpTimer: 2.0 }
-  ];
+  weaverSpiders: { x: number; y: number; vx: number; jumpTimer: number }[] = [];
   wombTimer = 0;
   escutaCooldownTimer = 0;
 
@@ -919,23 +292,51 @@ export class Player {
 
   respawnAtSafePoint(mods: ComputedCharmModifiers, engine: GameEngine) {
     if (this.invulnTimer > 0) {
-      this.invulnTimer = 0; // Clear i-frames so abyss pit damage always inflicts 2 masks
+      this.invulnTimer = 0;
     }
     DamageSystem.applyDamageToPlayer(this, 2, 'Abyss Void Pit', 0, -200, mods, engine);
     if ((window as any).Achievements) {
       (window as any).Achievements.onWitnessGlitch();
     }
-    this.x = this.lastSafeX;
-    this.y = this.lastSafeY - 10;
+
+    const voidY = engine.arena.getVoidPitY();
+    const safePlatforms = (engine.arena.platforms || []).filter(
+      (p: any) => !p.isBroken && p.y < voidY - 40
+    );
+
+    if (safePlatforms.length > 0) {
+      let best = safePlatforms[0];
+      let bestDist = Infinity;
+      for (const p of safePlatforms) {
+        const cx = p.x + p.w * 0.5;
+        const d = Math.hypot(cx - this.lastSafeX, p.y - this.lastSafeY);
+        if (d < bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
+      this.x = best.x + best.w * 0.5 - this.w * 0.5;
+      this.y = best.y - this.h - 24;
+      this.lastSafeX = this.x;
+      this.lastSafeY = best.y - this.h;
+    } else {
+      this.x = GAME_WIDTH / 2 - this.w / 2;
+      this.y = Math.min(this.lastSafeY - 60, voidY - 220);
+    }
+
     this.vx = 0;
-    this.vy = 0;
+    this.vy = -120;
     this.isGrounded = false;
-    engine.spawnParticles(this.x + this.w/2, this.y + this.h/2, 30, '#0f172a', 'circle');
+    this.hasDoubleJump = true;
+    this.canDash = true;
+    this.invulnTimer = Math.max(this.invulnTimer, 1.15);
+    engine.spawnParticles(this.x + this.w/2, this.y + this.h/2, 24, '#0f172a', 'circle');
   }
 
   update(dt: number, engine: GameEngine, mods: ComputedCharmModifiers) {
     const input = engine.input;
     this.timeSinceLastHit += dt;
+    this.animTime += dt;
 
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.hitFlashTimer > 0) this.hitFlashTimer -= dt;
@@ -947,10 +348,34 @@ export class Player {
     if (this.hitImpactAnimTimer > 0) this.hitImpactAnimTimer -= dt;
     if (this.pogoRecoilAnimTimer > 0) this.pogoRecoilAnimTimer -= dt;
     if (this.doubleJumpAnimTimer > 0) this.doubleJumpAnimTimer -= dt;
+    if (this.landAnimTimer > 0) this.landAnimTimer -= dt;
+    if (this.turnAnimTimer > 0) this.turnAnimTimer -= dt;
 
     // Smooth squash & stretch spring return to baseline
-    this.squashX += (1.0 - this.squashX) * Math.min(1, dt * 20);
-    this.squashY += (1.0 - this.squashY) * Math.min(1, dt * 20);
+    this.squashX += (1.0 - this.squashX) * Math.min(1, dt * 18);
+    this.squashY += (1.0 - this.squashY) * Math.min(1, dt * 18);
+
+    // Coyote time & input buffer decay
+    if (this.isGrounded) {
+      this.coyoteTimer = 0.11;
+    } else if (this.coyoteTimer > 0) {
+      this.coyoteTimer -= dt;
+    }
+    if (this.jumpBufferTimer > 0) this.jumpBufferTimer -= dt;
+    if (this.dashBufferTimer > 0) this.dashBufferTimer -= dt;
+    if (this.attackBufferTimer > 0) this.attackBufferTimer -= dt;
+    if (this.spellBufferTimer > 0) this.spellBufferTimer -= dt;
+    if (this.diveBufferTimer > 0) this.diveBufferTimer -= dt;
+
+    // Latch fresh inputs into short precision buffers so no press is dropped during cooldown/landing
+    if (input.getJump()) this.jumpBufferTimer = 0.13;
+    if (input.getDash()) this.dashBufferTimer = 0.12;
+    if (input.getAttack()) this.attackBufferTimer = 0.11;
+    if (input.getDescendingDark()) this.diveBufferTimer = 0.11;
+    else if (input.getSpell()) {
+      if (input.getDown()) this.diveBufferTimer = 0.11;
+      else this.spellBufferTimer = 0.11;
+    }
 
     // Combo reset timer
     if (this.comboResetTimer > 0) {
@@ -1057,7 +482,7 @@ export class Player {
       // Hit boss with dreamshield
       const bossHitbox = engine.boss.getHitbox();
       if (bossHitbox && rectIntersect(shieldRect, bossHitbox) && engine.boss.invulnTimer <= 0) {
-        engine.boss.takeDamage(12);
+        DamageSystem.applyDamageToBoss(engine.boss, 12, 'Charm - Dreamshield', false, engine);
         if ((window as any).Achievements) {
           (window as any).Achievements.onPetHitBoss();
         }
@@ -1098,6 +523,13 @@ export class Player {
     }
 
     if (mods.weaversong) {
+      if (this.weaverSpiders.length === 0) {
+        this.weaverSpiders = [
+          { x: GAME_WIDTH / 2 - 50, y: GAME_HEIGHT - 60, vx: 120, jumpTimer: 1.0 },
+          { x: GAME_WIDTH / 2, y: GAME_HEIGHT - 60, vx: -140, jumpTimer: 1.5 },
+          { x: GAME_WIDTH / 2 + 50, y: GAME_HEIGHT - 60, vx: 130, jumpTimer: 2.0 }
+        ];
+      }
       for (let spider of this.weaverSpiders) {
         spider.x += spider.vx * dt;
         if (spider.x < 100 || spider.x > GAME_WIDTH - 100) spider.vx *= -1;
@@ -1107,7 +539,7 @@ export class Player {
           let sRect = { x: spider.x - 10, y: spider.y - 10, w: 20, h: 20 };
           const bossHitbox = engine.boss.getHitbox();
           if (bossHitbox && rectIntersect(sRect, bossHitbox) && engine.boss.invulnTimer <= 0) {
-            engine.boss.takeDamage(6);
+            DamageSystem.applyDamageToBoss(engine.boss, 6, 'Charm - Weaversong', false, engine);
             if ((window as any).Achievements) {
               (window as any).Achievements.onPetHitBoss();
             }
@@ -1116,6 +548,8 @@ export class Player {
           }
         }
       }
+    } else if (this.weaverSpiders.length > 0) {
+      this.weaverSpiders = [];
     }
 
     // State machine update
@@ -1201,6 +635,7 @@ export class Player {
       // Focus / Heal
       const canHeal = !mods.jonisBlessing && this.health < this.maxHealth;
       if (input.getFocus() && this.isGrounded && this.soul >= SOUL_COST && canHeal) {
+        OnDemandLifecycle.enterPlayerAbility('focus');
         this.vx = 0;
         this.focusTimer += dt;
         
@@ -1243,7 +678,7 @@ export class Player {
             }
             const bossHb = engine.boss.getHitbox();
             if (bossHb && rectIntersect({ x: this.x - 60, y: this.y - 60, w: 150, h: 150 }, bossHb)) {
-              engine.boss.takeDamage(25);
+              DamageSystem.applyDamageToBoss(engine.boss, 25, 'Charm - Spore Shroom', false, engine);
             }
           }
         }
@@ -1263,12 +698,18 @@ export class Player {
             this.vx = 0;
           }
         }
+        if (this.facing !== this.prevFacing) {
+          this.turnAnimTimer = 0.12;
+          this.prevFacing = this.facing;
+        }
 
-        // Jump & Double Jump
-        if (input.getJump()) {
-          if (this.isGrounded) {
+        // Jump & Double Jump (with Coyote Time & Jump Buffer for frame-accurate feel)
+        if (this.jumpBufferTimer > 0) {
+          if (this.isGrounded || this.coyoteTimer > 0) {
             this.vy = JUMP_VELOCITY;
             this.isGrounded = false;
+            this.coyoteTimer = 0;
+            this.jumpBufferTimer = 0;
             this.squashX = 0.82;
             this.squashY = 1.26;
             AudioManager.playJump();
@@ -1276,6 +717,7 @@ export class Player {
           } else if (this.hasDoubleJump) {
             this.vy = DOUBLE_JUMP_VELOCITY;
             this.hasDoubleJump = false;
+            this.jumpBufferTimer = 0;
             this.doubleJumpAnimTimer = 0.35;
             this.squashX = 0.78;
             this.squashY = 1.30;
@@ -1283,17 +725,24 @@ export class Player {
             engine.spawnParticles(this.x + this.w/2, this.y + this.h, 16, '#ffffff', 'feather');
           }
         }
-        
-        if (!input.getJumpHold() && this.vy < 0) {
-          this.vy += GRAVITY * dt * 2;
-        }
 
-        // Dash (supports Shade Cloak if unlocked and cooled down)
+        // Crisp Variable Jump Height (immediate short-hop cut on release)
+        const jumpHeld = input.getJumpHold();
+        if (!jumpHeld && this.wasJumpHeld && this.vy < -260) {
+          this.vy *= 0.58;
+        } else if (!jumpHeld && this.vy < 0) {
+          this.vy += GRAVITY * dt * 2.15;
+        }
+        this.wasJumpHeld = jumpHeld;
+
+        // Dash (buffered + instant turnaround facing before launch)
         const dashCd = DASH_COOLDOWN * mods.dashCooldownMultiplier;
-        if (input.getDash() && this.canDash && this.dashCooldownTimer <= 0) {
-          if (engine.boss instanceof AbsoluteKnightAI) {
-            (engine.boss as AbsoluteKnightAI).memoryTracker.recordDash(this.facing);
-          }
+        if (this.dashBufferTimer > 0 && this.canDash && this.dashCooldownTimer <= 0) {
+          if (input.getLeft()) this.facing = -1;
+          else if (input.getRight()) this.facing = 1;
+          this.dashBufferTimer = 0;
+          OnDemandLifecycle.enterPlayerAbility('dash');
+          engine.boss.onPlayerDash(this.facing);
           this.squashX = 1.38;
           this.squashY = 0.72;
           const hasShade = AbilityManager.hasAbility('SHADE_CLOAK');
@@ -1316,13 +765,16 @@ export class Player {
           }
         }
 
-        // Dive Spell (Desolate Dive / Descending Dark)
+        // Dive Spell (Desolate Dive / Descending Dark — buffered)
         const hasDD = AbilityManager.hasAbility('DESCENDING_DARK');
         const hasDive = hasDD || AbilityManager.hasAbility('DESOLATE_DIVE');
         const spellCost = Math.max(15, SOUL_COST - mods.spellCostDiscount);
-        const isDiveInput = input.getDescendingDark() || (input.getDown() && input.getSpell());
+        const isDiveInput = this.diveBufferTimer > 0 || input.getDescendingDark() || (input.getDown() && input.getSpell());
 
         if (hasDive && isDiveInput && this.soul >= spellCost) {
+          this.diveBufferTimer = 0;
+          this.spellBufferTimer = 0;
+          OnDemandLifecycle.enterPlayerAbility('dive');
           if ((window as any).Achievements) (window as any).Achievements.onSpellUsed('dive');
           this.soul -= spellCost;
           this.diveType = hasDD ? 'descending_dark' : 'desolate_dive';
@@ -1341,12 +793,16 @@ export class Player {
             engine.spawnParticles(this.x + this.w/2, this.y, 20, '#ffffff', 'circle');
           }
         } else {
-          // Nail Attack
+          // Nail Attack (buffered for seamless combos & pogo timing)
           const atkCd = ATTACK_COOLDOWN * mods.nailCooldownMultiplier;
-          const isAttackRequested = mods.autoAttack ? input.isActionDown('ATTACK') : input.getAttack();
+          const isAttackRequested = mods.autoAttack ? input.isActionDown('ATTACK') : (this.attackBufferTimer > 0 || input.getAttack());
           if (isAttackRequested && this.attackCooldown <= 0) {
+            this.attackBufferTimer = 0;
+            OnDemandLifecycle.enterPlayerAbility('nail');
             this.attackCooldown = atkCd;
-            this.attackAnimTimer = ATTACK_DURATION + 0.05;
+            this.attackAnimDuration = ATTACK_DURATION + 0.05;
+            this.attackAnimTimer = this.attackAnimDuration;
+            this.nailTrailHistory = [];
             if ((window as any).Achievements) {
               (window as any).Achievements.onNailUsed();
             }
@@ -1380,6 +836,8 @@ export class Player {
             if (input.getUp()) {
               type = 'nail_up';
               this.attackType = 'nail_up';
+              this.squashX = 0.86;
+              this.squashY = 1.24;
               hw = 140 * rScale;
               hh = 150 * rScale;
               hx = this.x + this.w / 2 - hw / 2;
@@ -1388,6 +846,8 @@ export class Player {
             } else if (input.getDown() && !this.isGrounded) {
               type = 'nail_down';
               this.attackType = 'nail_down';
+              this.squashX = 0.88;
+              this.squashY = 1.20;
               hw = 130 * rScale;
               hh = 125 * rScale;
               hx = this.x + this.w / 2 - hw / 2;
@@ -1398,15 +858,23 @@ export class Player {
               if (this.comboStep === 0) {
                 type = 'nail_side';
                 this.attackType = 'nail_side';
+                this.squashX = 1.20;
+                this.squashY = 0.86;
                 this.comboStep = 1;
               } else if (this.comboStep === 1) {
                 type = 'nail_slash_2';
                 this.attackType = 'nail_slash_2';
+                this.squashX = 1.15;
+                this.squashY = 0.90;
                 mult *= 1.15;
                 this.comboStep = 2;
               } else {
                 type = 'nail_finisher';
                 this.attackType = 'nail_finisher';
+                this.attackAnimDuration = ATTACK_DURATION + 0.09;
+                this.attackAnimTimer = this.attackAnimDuration;
+                this.squashX = 1.28;
+                this.squashY = 0.80;
                 mult *= 1.4;
                 hw *= 1.25;
                 hh *= 1.2;
@@ -1422,7 +890,7 @@ export class Player {
 
               // Forward combat lunge step on ground
               if (this.isGrounded && this.knockbackTimer <= 0) {
-                this.vx = this.facing * 140;
+                this.vx = this.facing * (this.attackType === 'nail_finisher' ? 210 : 145);
               }
 
               if (this.facing === 1) {
@@ -1451,6 +919,7 @@ export class Player {
             const chargeTarget = mods.hasDreamWielder ? 0.45 : 0.85;
 
             if ((isDreamNailHeld || isDreamNailJustPressed) && !this.isChargingDreamNail && this.attackCooldown <= 0 && this.state === PlayerState.NORMAL) {
+              OnDemandLifecycle.enterPlayerAbility('dream_nail');
               this.isChargingDreamNail = true;
               this.dreamNailChargeTimer = 0;
               AudioManager.playDreamNailCharge();
@@ -1472,8 +941,12 @@ export class Player {
                 this.isChargingDreamNail = false;
                 this.dreamNailChargeTimer = 0;
                 this.attackCooldown = 0.32;
+                this.attackAnimDuration = 0.32;
                 this.attackAnimTimer = 0.32;
                 this.attackType = 'dream_nail';
+                this.nailTrailHistory = [];
+                this.squashX = 1.22;
+                this.squashY = 0.85;
                 AudioManager.playDreamNailSlash();
                 if ((window as any).Achievements) {
                   (window as any).Achievements.onNailUsed();
@@ -1500,8 +973,10 @@ export class Player {
             }
           }
 
-          // Other Spells (Shriek & Soul Fireball)
-          if (input.getSpell() && this.soul >= spellCost && !isDiveInput) {
+          // Other Spells (Shriek & Soul Fireball — buffered)
+          if ((this.spellBufferTimer > 0 || input.getSpell()) && this.soul >= spellCost && !isDiveInput) {
+            this.spellBufferTimer = 0;
+            OnDemandLifecycle.enterPlayerAbility('spell');
             this.soul -= spellCost;
             let sDmgMult = mods.spellDamageMultiplier;
             let sSizeMult = mods.spellSizeMultiplier;
@@ -1545,7 +1020,14 @@ export class Player {
       }
 
       if (this.state !== PlayerState.DIVING && this.state !== PlayerState.DESCENDING_DARK) {
-        this.vy += GRAVITY * dt;
+        // Apex hang boost (lighter gravity near jump peak) + crisp landing fall weight
+        let gravScale = 1.0;
+        if (!this.isGrounded && Math.abs(this.vy) < 115 && input.getJumpHold()) {
+          gravScale = 0.82;
+        } else if (this.vy > 0) {
+          gravScale = 1.12;
+        }
+        this.vy += GRAVITY * gravScale * dt;
         if (this.vy > MAX_FALL_SPEED) this.vy = MAX_FALL_SPEED;
       }
     }
@@ -1605,10 +1087,11 @@ export class Player {
       this.isGrounded = false;
     } else if (!wasGrounded) {
       // Impact landing squash e faíscas suaves de poeira do impacto
-      this.squashX = 1.25;
-      this.squashY = 0.75;
+      this.squashX = 1.26;
+      this.squashY = 0.74;
+      this.landAnimTimer = 0.16;
       AudioManager.playLanding();
-      engine.spawnParticles(this.x + this.w / 2, this.y + this.h, 4, '#cbd5e1', 'circle');
+      engine.spawnParticles(this.x + this.w / 2, this.y + this.h, 5, '#cbd5e1', 'circle');
     }
     
     // Bounds clamping & Wall Resolution
@@ -1636,61 +1119,74 @@ export class Player {
     }
 
     // ----------------------------------------------------
-    // Fluid Directional Nail Kinematics (Para os lados, Para cima, Para baixo)
+    // Fluid Directional Nail Kinematics & Run Blend
     // ----------------------------------------------------
-    const isMoving = Math.abs(this.vx) > 10;
+    const isMoving = Math.abs(this.vx) > 15;
+    const targetRunBlend = (this.isGrounded && isMoving && this.state === PlayerState.NORMAL && this.focusTimer <= 0) ? 1 : 0;
+    this.runBlend += (targetRunBlend - this.runBlend) * Math.min(1, dt * 16);
+
     if (this.attackAnimTimer > 0) {
-      const totalDur = this.attackType === 'dream_nail' ? 0.32 : ATTACK_DURATION;
+      const totalDur = this.attackAnimDuration > 0 ? this.attackAnimDuration : (this.attackType === 'dream_nail' ? 0.32 : 0.20);
       const progress = Math.max(0, Math.min(1, 1 - (this.attackAnimTimer / totalDur)));
+
+      // 3-phase explosive swing curve:
+      // 0..0.14 = rapid coil anticipation (-0.08..0), 0.14..0.55 = whip snap (0..0.94), 0.55..1.0 = settle (0.94..1.0)
+      let whip = 0;
+      if (progress < 0.14) {
+        whip = -0.10 * (progress / 0.14);
+      } else if (progress < 0.55) {
+        const t = (progress - 0.14) / 0.41;
+        whip = -0.10 + 1.05 * (1 - Math.pow(1 - t, 3));
+      } else {
+        const t = (progress - 0.55) / 0.45;
+        whip = 0.95 + 0.05 * Math.sin(t * Math.PI * 0.5);
+      }
 
       let swingAngle = 0;
       if (this.attackType === 'nail_up') {
-        // Ataque para cima: o ferrão sobe do ombro (-0.3 rad) e corta direto para o céu (-1.68 rad / -96°)
-        const ease = Math.sin(progress * Math.PI * 0.5);
-        swingAngle = -0.3 + (-1.68 - (-0.3)) * ease;
+        // Ataque para cima: recua baixo (-0.25) e dispara arco vertical completo (-2.35 rad)
+        swingAngle = -0.25 + (-2.35 - (-0.25)) * whip;
       } else if (this.attackType === 'nail_down') {
-        // Ataque para baixo (pogo): o ferrão golpeia e aponta reto para o chão (+1.57 rad / +90°)
-        const ease = progress < 0.25 ? (progress / 0.25) : 1;
-        swingAngle = 0.2 + (1.57 - 0.2) * ease;
+        // Ataque para baixo (pogo): recua lateral (+0.25) e estoca em arco para baixo (+1.85 rad)
+        swingAngle = 0.25 + (1.85 - 0.25) * whip;
       } else if (this.attackType === 'nail_finisher') {
-        // Combo finalizador lateral: golpe pesado de cima para baixo (-1.75 rad -> +0.95 rad)
-        const ease = Math.sin(progress * Math.PI * 0.5);
-        swingAngle = -1.75 + (0.95 - (-1.75)) * ease;
+        // Combo finalizador: arco amplo pesado de cima para baixo (-2.05 rad -> +1.15 rad)
+        swingAngle = -2.05 + (1.15 - (-2.05)) * whip;
       } else if (this.attackType === 'nail_slash_2') {
-        // Combo 2 lateral: corte ascendente diagonal (+0.85 rad -> -0.85 rad)
-        const ease = progress * progress * (3 - 2 * progress);
-        swingAngle = 0.85 + (-0.85 - 0.85) * ease;
+        // Combo 2: corte ascendente rápido de baixo para cima (+1.05 rad -> -1.20 rad)
+        swingAngle = 1.05 + (-1.20 - 1.05) * whip;
       } else if (this.attackType === 'dream_nail') {
-        // Ferrão dos Sonhos: corte etéreo amplo de -1.8 rad até +1.15 rad
-        const ease = Math.sin(progress * Math.PI * 0.5);
-        swingAngle = -1.8 + (1.15 - (-1.8)) * ease;
+        // Ferrão dos Sonhos: corte etéreo amplo (-1.95 rad -> +1.25 rad)
+        swingAngle = -1.95 + (1.25 - (-1.95)) * whip;
       } else {
-        // Ataque para os lados tradicional: recuo rápido e corte frontal horizontal (-1.15 rad -> +0.75 rad)
-        const ease = progress < 0.35 ? 2.8 * progress * progress : 1 - Math.pow(-1.53 * (progress - 0.35) + 1, 2) * 0.65;
-        swingAngle = -1.15 + (0.75 - (-1.15)) * Math.min(1, Math.max(0, ease));
+        // Ataque frontal 1: recuo no ombro (-1.35 rad) e corte chicoteado (+0.92 rad)
+        swingAngle = -1.35 + (0.92 - (-1.35)) * whip;
       }
       this.nailAngle = swingAngle;
-      
-      // Armazena rastro dinâmico para o efeito de smear da lâmina
-      if (progress > 0.1 && progress < 0.8) {
-        this.nailTrailHistory.push({ angle: this.nailAngle, alpha: 1.0 - progress });
-        if (this.nailTrailHistory.length > 5) this.nailTrailHistory.shift();
+
+      // Rastro contínuo do ferrão durante a janela de corte
+      if (progress > 0.08 && progress < 0.85) {
+        this.nailTrailHistory.push({ angle: this.nailAngle, alpha: Math.max(0.15, 1.05 - progress) });
+        if (this.nailTrailHistory.length > 7) this.nailTrailHistory.shift();
       }
     } else if (this.isChargingDreamNail) {
       // Posição de carga do Ferrão dos Sonhos: ferrão recuado horizontalmente pronto para o golpe
-      const dreamPoiseAngle = -0.75 + Math.sin(Date.now() / 80) * 0.08;
+      const dreamPoiseAngle = -0.75 + Math.sin(this.animTime * 12) * 0.08;
       this.nailAngle += (dreamPoiseAngle - this.nailAngle) * Math.min(1, dt * 14);
       this.nailTrailHistory = [];
     } else {
-      // Ferrão antigo na posição neutra de descanso (embainhado/apoiado ao lado da capa)
-      const restBase = 0.42;
-      const cadence = isMoving ? Math.sin(Date.now() / 65) * 0.12 : Math.sin(Date.now() / 380) * 0.04;
+      // Ferrão na posição neutra de descanso (embainhado/apoiado ao lado da capa)
+      const restBase = 0.44;
+      const cadence = isMoving ? Math.sin(this.animTime * 15) * 0.12 : Math.sin(this.animTime * 2.6) * 0.04;
       const restTarget = restBase + cadence;
-      // Retorno suave e contínuo para o ângulo de descanso (sem teletransporte)
-      this.nailAngle += (restTarget - this.nailAngle) * Math.min(1, dt * 14);
+      this.nailAngle += (restTarget - this.nailAngle) * Math.min(1, dt * 15);
       if (this.nailTrailHistory.length > 0) {
-        this.nailTrailHistory.forEach(t => t.alpha -= dt * 5);
-        this.nailTrailHistory = this.nailTrailHistory.filter(t => t.alpha > 0);
+        for (let i = this.nailTrailHistory.length - 1; i >= 0; i--) {
+          this.nailTrailHistory[i].alpha -= dt * 6.5;
+          if (this.nailTrailHistory[i].alpha <= 0) {
+            this.nailTrailHistory.splice(i, 1);
+          }
+        }
       }
     }
   }
@@ -1732,857 +1228,8 @@ export class Player {
     engine.spawnParticles(this.x + this.w/2, this.y + this.h, 25, isDark ? '#a855f7' : '#cbd5e1', 'feather');
   }
 
-  draw(ctx: CanvasRenderingContext2D, mods: ComputedCharmModifiers) {
-    // Draw trailing afterimages first (in world space)
-    for (const ghost of this.afterimages) {
-      ctx.save();
-      ctx.translate(ghost.x + this.w / 2, ghost.y + this.h / 2);
-      ctx.scale(ghost.facing, 1);
-      ctx.globalAlpha = ghost.alpha;
-      
-      if (ghost.isShade) {
-        ctx.fillStyle = '#020617';
-        ctx.shadowColor = '#a855f7';
-        ctx.shadowBlur = 12;
-      } else {
-        ctx.fillStyle = '#64748b';
-        ctx.shadowColor = '#94a3b8';
-        ctx.shadowBlur = 4;
-      }
-
-      // Draw silhouette
-      ctx.beginPath();
-      ctx.ellipse(0, -12, 15, 11, 0, 0, Math.PI * 2);
-      ctx.moveTo(-8, -18);
-      ctx.quadraticCurveTo(-16, -32, -12, -40);
-      ctx.quadraticCurveTo(-5, -28, -2, -22);
-      ctx.moveTo(8, -18);
-      ctx.quadraticCurveTo(16, -32, 12, -40);
-      ctx.quadraticCurveTo(5, -28, 2, -22);
-      ctx.fill();
-
-      // Cloak silhouette
-      ctx.beginPath();
-      ctx.moveTo(-10, -5);
-      ctx.lineTo(10, -5);
-      ctx.lineTo(15, 10);
-      ctx.lineTo(8, 15);
-      ctx.lineTo(-14, 2);
-      ctx.fill();
-
-      ctx.restore();
-    }
-
-    if (this.invulnTimer > 0 && Math.floor(Date.now() / 50) % 2 === 0) return;
-    
-    ctx.save();
-    
-    // Draw Escuta aura ring if active
-    if (mods.escutaAura) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([8, 6]);
-      ctx.beginPath();
-      ctx.arc(this.x + this.w/2, this.y + this.h/2, 110, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.05)';
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // Draw Dreamshield if active
-    if (mods.dreamshield) {
-      let dsX = this.x + this.w/2 + Math.cos(this.dreamshieldAngle) * 65;
-      let dsY = this.y + this.h/2 + Math.sin(this.dreamshieldAngle) * 65;
-      ctx.save();
-      ctx.fillStyle = '#f472b6';
-      ctx.shadowColor = '#f472b6';
-      ctx.shadowBlur = 10;
-      ctx.beginPath();
-      ctx.arc(dsX, dsY, 14, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Draw Grimmchild familiar if active
-    if (mods.grimmchild) {
-      let gcx = this.x - this.facing * 35;
-      let gcy = this.y - 25 + Math.sin(Date.now() / 150) * 8;
-      ctx.save();
-      ctx.fillStyle = '#f43f5e';
-      ctx.beginPath();
-      ctx.arc(gcx, gcy, 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.ellipse(gcx + (this.facing === 1 ? 3 : -3), gcy - 2, 2, 3, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // Draw Weaver spiders if active
-    if (mods.weaversong) {
-      ctx.save();
-      for (const spider of this.weaverSpiders) {
-        ctx.fillStyle = '#334155';
-        ctx.beginPath();
-        ctx.arc(spider.x, spider.y, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillRect(spider.x - 2, spider.y - 2, 2, 2);
-        ctx.fillRect(spider.x + 1, spider.y - 2, 2, 2);
-      }
-      ctx.restore();
-    }
-
-    // Position player with squash & stretch kinematics
-    ctx.translate(this.x + this.w / 2, this.y + this.h / 2);
-    ctx.scale(this.facing * this.squashX, this.squashY);
-    
-    // Monarch Wings
-    if (this.doubleJumpAnimTimer > 0) {
-      const alpha = this.doubleJumpAnimTimer / 0.35;
-      ctx.save();
-      ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.85})`;
-      ctx.strokeStyle = `rgba(254, 240, 138, ${alpha})`;
-      ctx.lineWidth = 2;
-      
-      ctx.beginPath();
-      ctx.moveTo(-10, 0);
-      ctx.quadraticCurveTo(-45, -35, -55, -20);
-      ctx.quadraticCurveTo(-40, 5, -10, 8);
-      ctx.fill(); ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(-10, 5);
-      ctx.quadraticCurveTo(-35, 20, -45, 30);
-      ctx.quadraticCurveTo(-30, 35, -10, 15);
-      ctx.fill(); ctx.stroke();
-
-      ctx.restore();
-    }
-
-    // Focus Aura
-    if (this.focusTimer > 0) {
-      ctx.save();
-      const pulse = Math.sin(Date.now() / 60) * 6;
-      ctx.fillStyle = mods.baldurShellDuringFocus ? 'rgba(148, 163, 184, 0.45)' : 'rgba(255, 255, 255, 0.25)';
-      ctx.beginPath();
-      ctx.arc(0, 0, 38 + pulse, 0, Math.PI * 2);
-      ctx.fill();
-      
-      ctx.strokeStyle = mods.baldurShellDuringFocus ? '#94a3b8' : '#ffffff';
-      ctx.lineWidth = mods.baldurShellDuringFocus ? 4 : 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, 42 + pulse, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    const isShade = this.state === PlayerState.SHADE_DASHING;
-    const isDivingState = this.state === PlayerState.DIVING || this.state === PlayerState.DESCENDING_DARK;
-
-    // Pure Stark White Silhouette Hit Flash on Damage (Entire character contour turns white for ~10-25ms)
-    const flashSetting = SettingsManager.load().videoGraphics?.flashEffects ?? 'normal';
-    if (this.hitFlashTimer > 0 && flashSetting !== 'off') {
-      ctx.save();
-      const flashAlpha = flashSetting === 'soft' ? 0.4 : 1.0;
-      ctx.globalAlpha = flashAlpha;
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#ffffff';
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = flashSetting === 'soft' ? 4 : 10;
-
-      // Cloak silhouette
-      ctx.beginPath();
-      ctx.moveTo(-10, -5);
-      ctx.lineTo(10, -5);
-      ctx.quadraticCurveTo(16, 8, 14, 18);
-      ctx.lineTo(8, 20);
-      ctx.lineTo(3, 15);
-      ctx.lineTo(-2, 22);
-      ctx.lineTo(-8, 16);
-      ctx.quadraticCurveTo(-10, 22, -20, 16);
-      ctx.quadraticCurveTo(-15, 6, -14, 2);
-      ctx.fill();
-
-      // Mask & Horns silhouette
-      ctx.beginPath();
-      ctx.ellipse(0, -12, 15, 11, 0, 0, Math.PI * 2);
-      ctx.moveTo(-8, -18);
-      ctx.quadraticCurveTo(-17, -33, -13, -42);
-      ctx.quadraticCurveTo(-5, -29, -2, -22);
-      ctx.moveTo(8, -18);
-      ctx.quadraticCurveTo(17, -33, 13, -42);
-      ctx.quadraticCurveTo(5, -29, 2, -22);
-      ctx.fill();
-
-      // Nail in white
-      ctx.lineWidth = 5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(8, -5);
-      ctx.lineTo(28, -22);
-      ctx.stroke();
-
-      ctx.restore();
-      ctx.restore();
-      return;
-    }
-
-    // Air Kinematics (Pulo, Queda & Asas do Monarca)
-    const isAirborne = !this.isGrounded;
-    const isAscending = isAirborne && this.vy < 0;
-    const isDescending = isAirborne && this.vy > 0;
-
-    // Asas do Monarca (Ethereal Monarch Wings no Pulo Duplo)
-    if (this.doubleJumpAnimTimer > 0) {
-      ctx.save();
-      const wingAlpha = Math.min(1, this.doubleJumpAnimTimer / 0.25);
-      const wingFlap = Math.sin(this.doubleJumpAnimTimer * 26) * 7;
-      ctx.globalAlpha = wingAlpha * 0.85;
-      ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = '#38bdf8';
-      ctx.shadowBlur = 14;
-      // Asa esquerda etérea
-      ctx.beginPath();
-      ctx.moveTo(-6, -6);
-      ctx.quadraticCurveTo(-26, -26 + wingFlap, -36, -8 + wingFlap);
-      ctx.quadraticCurveTo(-24, 6, -6, 2);
-      ctx.fill();
-      // Asa direita etérea
-      ctx.beginPath();
-      ctx.moveTo(6, -6);
-      ctx.quadraticCurveTo(26, -26 + wingFlap, 36, -8 + wingFlap);
-      ctx.quadraticCurveTo(24, 6, 6, 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // Cloak with aerodynamic fluttering and gradient depth
-    const runFlutter = this.vx !== 0 ? Math.sin(Date.now() / 50) * 5 : Math.sin(Date.now() / 220) * 2;
-    let fallBillow = 0;
-    if (isAscending) {
-      fallBillow = -8; // Cloak wraps snugly around body during ascent
-    } else if (isDescending) {
-      fallBillow = Math.min(18, this.vy * 0.02) + Math.sin(Date.now() / 40) * 3; // Flaps upwards in updraft
-    }
-    const cloakBack = -20 + (this.vx * -0.015) + runFlutter - fallBillow;
-
-    const cloakGrad = ctx.createLinearGradient(0, -10, cloakBack, 24);
-    if (isShade) {
-      cloakGrad.addColorStop(0, '#000000');
-      cloakGrad.addColorStop(1, '#1e1b4b');
-    } else if (mods.voidHeartEmpowerment) {
-      cloakGrad.addColorStop(0, '#0f172a');
-      cloakGrad.addColorStop(1, '#020617');
-    } else {
-      cloakGrad.addColorStop(0, '#475569');
-      cloakGrad.addColorStop(0.6, '#334155');
-      cloakGrad.addColorStop(1, '#1e293b');
-    }
-
-    ctx.fillStyle = cloakGrad;
-    if (isShade) {
-      ctx.shadowColor = '#9333ea';
-      ctx.shadowBlur = 14;
-    }
-    
-    ctx.beginPath();
-    ctx.moveTo(-10, -5);
-    ctx.lineTo(10, -5);
-    ctx.quadraticCurveTo(16, 8, 14, 18);
-    ctx.lineTo(8, 20);
-    ctx.lineTo(3, 15);
-    ctx.lineTo(-2, 22);
-    ctx.lineTo(-8, 16);
-    ctx.quadraticCurveTo(cloakBack * 0.5, 22, cloakBack, 16 + runFlutter * 0.5);
-    ctx.quadraticCurveTo(-15, 6, -14, 2);
-    ctx.fill();
-
-    // Cloak fold creases
-    ctx.strokeStyle = isShade ? '#3b0764' : '#1e293b';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(0, -2);
-    ctx.quadraticCurveTo(3, 10, 2, 17);
-    ctx.moveTo(-5, 0);
-    ctx.quadraticCurveTo(-3, 9, -4, 15);
-    ctx.stroke();
-
-    // Body & Animation
-    const isMoving = this.isGrounded && Math.abs(this.vx) > 15;
-    const bodyBob = isMoving ? Math.abs(Math.sin(Date.now() / 70)) * 3.5 : 0;
-    const bodyTilt = isMoving ? Math.sin(Date.now() / 70) * 0.08 : 0;
-
-    // Dynamic Attack Kinematics & Recoil
-    let attackOffsetX = 0;
-    let attackOffsetY = 0;
-    let attackTilt = 0;
-
-    if (this.attackAnimTimer > 0) {
-      const attackProgress = Math.max(0, Math.min(1, 1 - (this.attackAnimTimer / 0.25)));
-      const swingCurve = Math.sin(attackProgress * Math.PI);
-      if (this.attackType === 'nail_finisher') {
-        attackOffsetX = swingCurve * 20;
-        attackOffsetY = swingCurve * 3;
-        attackTilt = swingCurve * 0.36;
-      } else if (this.attackType === 'nail_slash_2') {
-        attackOffsetX = swingCurve * 14;
-        attackOffsetY = -swingCurve * 6;
-        attackTilt = -swingCurve * 0.24;
-      } else if (this.attackType === 'nail_up') {
-        attackOffsetY = -swingCurve * 14;
-        attackTilt = -swingCurve * 0.32;
-      } else if (this.attackType === 'nail_down') {
-        attackOffsetY = swingCurve * 10;
-        attackTilt = swingCurve * 0.18;
-      } else {
-        // nail_side: impulso frontal expressivo e postura agressiva
-        attackOffsetX = swingCurve * 16;
-        attackOffsetY = swingCurve * 2;
-        attackTilt = swingCurve * 0.28;
-      }
-    } else if (isAirborne) {
-      attackTilt = isAscending ? -0.10 : 0.08;
-    }
-
-    // Impact recoil vibration when hitting enemy
-    if (this.hitImpactAnimTimer > 0) {
-      attackOffsetX += (Math.random() - 0.5) * 4;
-      attackOffsetY += (Math.random() - 0.5) * 3;
-    }
-
-    ctx.save();
-    ctx.translate(attackOffsetX, -bodyBob + attackOffsetY);
-    ctx.rotate(bodyTilt + attackTilt);
-
-    // Legs (Tucked up when airborne like Hollow Knight!)
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    if (isAirborne) {
-      if (isAscending) {
-        ctx.roundRect(-5, 6, 4, 6, 2);
-        ctx.roundRect(1, 6, 4, 5, 2);
-      } else {
-        ctx.roundRect(-6, 10, 4, 9, 2);
-        ctx.roundRect(2, 11, 4, 9, 2);
-      }
-    } else {
-      const legWalk = isMoving ? Math.sin(Date.now() / 60) * 5 : 0;
-      ctx.roundRect(-6 + legWalk, 12, 4, 10, 2);
-      ctx.roundRect(2 - legWalk, 14, 4, 9, 2);
-    }
-    ctx.fill();
-
-    // Mask / Head with ivory gradient and clean horn curves
-    const maskGrad = ctx.createLinearGradient(0, -42, 0, 0);
-    if (isShade) {
-      maskGrad.addColorStop(0, '#38bdf8');
-      maskGrad.addColorStop(1, '#0f172a');
-      ctx.fillStyle = maskGrad;
-      ctx.shadowColor = '#c084fc';
-      ctx.shadowBlur = 10;
-    } else {
-      maskGrad.addColorStop(0, '#ffffff');
-      maskGrad.addColorStop(0.7, '#f8fafc');
-      maskGrad.addColorStop(1, '#cbd5e1');
-      ctx.fillStyle = maskGrad;
-    }
-    
-    ctx.beginPath();
-    ctx.ellipse(0, -12, 15, 11, 0, 0, Math.PI * 2);
-    
-    // Left horn
-    ctx.moveTo(-8, -18);
-    ctx.quadraticCurveTo(-17, -33, -13, -42);
-    ctx.quadraticCurveTo(-5, -29, -2, -22);
-    
-    // Right horn
-    ctx.moveTo(8, -18);
-    ctx.quadraticCurveTo(17, -33, 13, -42);
-    ctx.quadraticCurveTo(5, -29, 2, -22);
-    ctx.fill();
-
-    // Horn inner bevel accents
-    ctx.strokeStyle = isShade ? '#67e8f9' : '#e2e8f0';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(-7, -22);
-    ctx.lineTo(-11, -38);
-    ctx.moveTo(7, -22);
-    ctx.lineTo(11, -38);
-    ctx.stroke();
-
-    // Eyes with Specular Sparkle & Aura
-    ctx.fillStyle = isShade ? '#ffffff' : '#020617';
-    if (isShade) {
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 6;
-    }
-    ctx.beginPath();
-    ctx.ellipse(-6, -11, 3.5, 6.5, -0.15, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(6, -11, 3.5, 6.5, 0.15, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Specular eye highlight
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(-5.5, -13, 1.2, 0, Math.PI * 2);
-    ctx.arc(6.5, -13, 1.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Counter Buff / Soul Flare
-    if (this.hasCounterBuff || this.soul >= 90) {
-      const gleamColor = this.hasCounterBuff ? '#facc15' : '#38bdf8';
-      ctx.save();
-      ctx.fillStyle = gleamColor;
-      ctx.shadowColor = gleamColor;
-      ctx.shadowBlur = 10;
-      ctx.beginPath();
-      ctx.arc(-5, -11, 1.8, 0, Math.PI * 2);
-      ctx.arc(7, -11, 1.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // Reset shadow
-    ctx.shadowBlur = 0;
-    ctx.restore();
-
-    // ----------------------------------------------------
-    // Ferrão Antigo Original de Hollow Knight (Design Clássico Triangular Puro)
-    // ----------------------------------------------------
-    const nailGrad = ctx.createLinearGradient(-5, 0, 40, 10);
-    if (mods.furyOfTheFallen && this.health === 1) {
-      nailGrad.addColorStop(0, '#ef4444');
-      nailGrad.addColorStop(1, '#7f1d1d');
-    } else {
-      nailGrad.addColorStop(0, '#f8fafc');
-      nailGrad.addColorStop(0.5, '#cbd5e1');
-      nailGrad.addColorStop(1, '#94a3b8');
-    }
-
-    const isDreamActive = this.attackType === 'dream_nail' && this.attackAnimTimer > 0;
-    const isDream = isDreamActive || this.isChargingDreamNail;
-
-    if (isDivingState) {
-      // 1. Pose de mergulho clássica do ferrão apontado reto para baixo com vibração de ar
-      ctx.save();
-      const diveJitter = (Math.random() - 0.5) * 1.5;
-      ctx.translate(diveJitter, 0);
-      ctx.beginPath();
-      ctx.moveTo(0, 10);
-      ctx.lineTo(6, 46);
-      ctx.lineTo(-6, 46);
-      ctx.closePath();
-      ctx.fillStyle = nailGrad;
-      ctx.fill();
-      ctx.strokeStyle = this.state === PlayerState.DESCENDING_DARK ? '#c084fc' : '#ffffff';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.restore();
-
-    } else if (this.attackAnimTimer > 0) {
-      const totalDur = this.attackType === 'dream_nail' ? 0.32 : ATTACK_DURATION;
-      const progress = Math.max(0, Math.min(1, 1 - (this.attackAnimTimer / totalDur)));
-      const swingPulse = Math.sin(progress * Math.PI);
-      const rBonus = (mods.nailRangeMultiplier - 1.0) * 8;
-
-      ctx.save();
-      if (this.attackType === 'nail_up') {
-        // 2. Animação de Corte para Cima (Skyward Piercing Slash)
-        // Rastro fantasma sutil do ferrão clássico durante o golpe ascendente
-        if (progress > 0.15 && progress < 0.85) {
-          ctx.save();
-          const ghostThrust = Math.sin(Math.max(0, progress - 0.14) * Math.PI) * 12;
-          ctx.translate(0, -ghostThrust);
-          ctx.rotate((progress - 0.6) * -0.22);
-          ctx.globalAlpha = 0.28;
-          ctx.fillStyle = isDream ? '#f472b6' : '#cbd5e1';
-          ctx.beginPath();
-          ctx.moveTo(0, -66 - rBonus);
-          ctx.lineTo(6, -21);
-          ctx.lineTo(-6, -21);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-
-        const upThrust = swingPulse * 14;
-        const upTilt = (progress - 0.5) * -0.26;
-        ctx.translate(0, -upThrust);
-        ctx.rotate(upTilt);
-
-        ctx.fillStyle = isDream ? '#f472b6' : nailGrad;
-        if (isDream) {
-          ctx.shadowColor = '#f472b6';
-          ctx.shadowBlur = 14;
-        }
-        ctx.beginPath();
-        ctx.moveTo(0, -66 - rBonus); // Ponta afiada clássica para cima
-        ctx.lineTo(6, -21);          // Base direita
-        ctx.lineTo(-6, -21);         // Base esquerda
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = isDream ? '#fde047' : '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Sulco central clássico
-        ctx.strokeStyle = isDream ? '#ffffff' : '#e2e8f0';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(0, -60 - rBonus);
-        ctx.lineTo(0, -21);
-        ctx.stroke();
-
-      } else if (this.attackType === 'nail_down') {
-        // 3. Animação de Corte para Baixo (Pogo com Recuo Elástico Dinâmico)
-        const isRecoil = this.pogoRecoilAnimTimer > 0;
-        const recoilJitter = isRecoil ? (Math.random() - 0.5) * 4 : 0;
-        const recoilKick = isRecoil ? -8 : 0;
-        const downThrust = (swingPulse * 12) + recoilKick;
-        const downTilt = (progress - 0.5) * 0.18;
-
-        // Rastro fantasma sutil do ferrão clássico durante o pogo
-        if (progress > 0.15 && progress < 0.85 && !isRecoil) {
-          ctx.save();
-          const ghostThrust = Math.sin(Math.max(0, progress - 0.14) * Math.PI) * 10;
-          ctx.translate(0, ghostThrust);
-          ctx.globalAlpha = 0.28;
-          ctx.fillStyle = isDream ? '#f472b6' : '#cbd5e1';
-          ctx.beginPath();
-          ctx.moveTo(0, 64 + rBonus);
-          ctx.lineTo(6, 17);
-          ctx.lineTo(-6, 17);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-
-        ctx.translate(recoilJitter, downThrust);
-        ctx.rotate(downTilt);
-
-        ctx.fillStyle = isDream ? '#f472b6' : nailGrad;
-        if (isDream) {
-          ctx.shadowColor = '#f472b6';
-          ctx.shadowBlur = 14;
-        } else if (isRecoil) {
-          ctx.shadowColor = '#ffffff';
-          ctx.shadowBlur = 12;
-        }
-        ctx.beginPath();
-        ctx.moveTo(0, 64 + rBonus); // Ponta afiada clássica para baixo
-        ctx.lineTo(6, 17);
-        ctx.lineTo(-6, 17);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = isDream ? '#fde047' : '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Sulco central clássico
-        ctx.strokeStyle = isDream ? '#ffffff' : '#e2e8f0';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(0, 58 + rBonus);
-        ctx.lineTo(0, 18);
-        ctx.stroke();
-
-      } else if (this.attackType === 'nail_finisher') {
-        // 4. Animação de Combo 3: Clivagem Pesada Finalizadora com Arco Amplo e Rastro Dourado
-        if (progress > 0.12 && progress < 0.88) {
-          // Ghost trail do ferrão clássico no golpe pesado
-          ctx.save();
-          const ghostAngle = -0.7 + (progress - 0.12) * 1.4;
-          ctx.translate(swingPulse * 8, 0);
-          ctx.rotate(ghostAngle);
-          ctx.globalAlpha = 0.32;
-          ctx.fillStyle = '#fde047';
-          ctx.beginPath();
-          ctx.moveTo(6, -8);
-          ctx.lineTo(48 + rBonus, 12);
-          ctx.lineTo(14, -18);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-
-        const swingAngle = -0.75 + progress * 1.55;
-        const forwardThrust = swingPulse * 13;
-        ctx.translate(forwardThrust, 0);
-        ctx.rotate(swingAngle);
-
-        ctx.fillStyle = nailGrad;
-        ctx.beginPath();
-        ctx.moveTo(6, -8);
-        ctx.lineTo(48 + rBonus, 12);
-        ctx.lineTo(14, -18);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = '#fde047';
-        ctx.lineWidth = 3;
-        ctx.shadowColor = '#facc15';
-        ctx.shadowBlur = 14;
-        ctx.stroke();
-
-        // Sulco central
-        ctx.strokeStyle = '#fef08a';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(10, -5);
-        ctx.lineTo(38 + rBonus, 8);
-        ctx.stroke();
-
-      } else if (this.attackType === 'nail_slash_2') {
-        // 5. Animação de Combo 2: Corte Ascendente Rápido (Backhand Slash)
-        if (progress > 0.12 && progress < 0.88) {
-          ctx.save();
-          const ghostAngle = 0.45 - (progress - 0.12) * 0.9;
-          ctx.translate(swingPulse * 6, -3);
-          ctx.rotate(ghostAngle);
-          ctx.globalAlpha = 0.3;
-          ctx.fillStyle = '#38bdf8';
-          ctx.beginPath();
-          ctx.moveTo(8, 8);
-          ctx.lineTo(44 + rBonus, -16);
-          ctx.lineTo(12, 16);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-
-        const swingAngle = 0.48 - progress * 0.98;
-        const forwardThrust = swingPulse * 9;
-        ctx.translate(forwardThrust, -swingPulse * 2);
-        ctx.rotate(swingAngle);
-
-        ctx.fillStyle = nailGrad;
-        ctx.beginPath();
-        ctx.moveTo(8, 8);
-        ctx.lineTo(44 + rBonus, -16);
-        ctx.lineTo(12, 16);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-
-        // Sulco central
-        ctx.strokeStyle = '#e0f2fe';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(11, 7);
-        ctx.lineTo(36 + rBonus, -11);
-        ctx.stroke();
-
-      } else {
-        // 6. Animação de Ataque Lateral 1 (Corte Frontal Ágil & Ferrão dos Sonhos)
-        if (progress > 0.12 && progress < 0.88) {
-          ctx.save();
-          const ghostAngle = -0.55 + (progress - 0.12) * 0.95;
-          ctx.translate(swingPulse * 6, 0);
-          ctx.rotate(ghostAngle);
-          ctx.globalAlpha = 0.28;
-          ctx.fillStyle = isDream ? '#f472b6' : '#cbd5e1';
-          ctx.beginPath();
-          ctx.moveTo(8, 0);
-          ctx.lineTo(42 + rBonus + (isDream ? 6 : 0), 6);
-          ctx.lineTo(15, -10);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-
-        const swingAngle = -0.52 + progress * 0.98;
-        const forwardThrust = swingPulse * 9;
-        ctx.translate(forwardThrust, 0);
-        ctx.rotate(swingAngle);
-
-        ctx.fillStyle = isDream ? '#f472b6' : nailGrad;
-        if (isDream) {
-          ctx.shadowColor = '#f472b6';
-          ctx.shadowBlur = 14;
-        }
-        ctx.beginPath();
-        ctx.moveTo(8, 0);
-        ctx.lineTo(42 + rBonus + (isDream ? 6 : 0), 6);
-        ctx.lineTo(15, -10);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = isDream ? '#fde047' : '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Linha de brilho do ferrão
-        ctx.strokeStyle = isDream ? '#ffffff' : '#f8fafc';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(11, -2);
-        ctx.lineTo(34 + rBonus, 3);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-    } else if (this.isChargingDreamNail) {
-      // 7. Postura de Carga do Ferrão dos Sonhos com Aura Mística Cintilante
-      ctx.save();
-      const chargePulse = Math.sin(Date.now() / 60) * 1.6;
-      ctx.translate(-2, chargePulse);
-      ctx.rotate(-0.38);
-
-      ctx.fillStyle = '#f472b6';
-      ctx.shadowColor = '#f472b6';
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.moveTo(10, 5);
-      ctx.lineTo(27, 15);
-      ctx.lineTo(12, 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-      ctx.restore();
-
-    } else if (this.focusTimer > 0) {
-      // 8. Animação de Foco / Cura de Alma: ferrão apoiado verticalmente com pulsar de Alma
-      ctx.save();
-      const soulPulse = Math.sin(Date.now() / 90) * 1.2;
-      ctx.translate(-2, 5 + soulPulse * 0.5);
-      ctx.rotate(0.82);
-
-      ctx.fillStyle = nailGrad;
-      ctx.shadowColor = '#38bdf8';
-      ctx.shadowBlur = 10 + Math.abs(soulPulse) * 6;
-      ctx.beginPath();
-      ctx.moveTo(10, 5);
-      ctx.lineTo(25, 15);
-      ctx.lineTo(12, 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = '#bae6fd';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.restore();
-
-    } else if (this.state === PlayerState.DASHING || this.state === PlayerState.SHADE_DASHING) {
-      // 9. Animação durante Dash (Manto da Mariposa / Manto Sombrio): lâmina recolhida cortando o ar
-      ctx.save();
-      ctx.translate(-6, 2);
-      ctx.rotate(-0.65);
-
-      ctx.fillStyle = nailGrad;
-      ctx.beginPath();
-      ctx.moveTo(10, 5);
-      ctx.lineTo(25, 15);
-      ctx.lineTo(12, 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = this.state === PlayerState.SHADE_DASHING ? '#c084fc' : '#ffffff';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.restore();
-
-    } else if (this.state === PlayerState.HURT || this.invulnTimer > 0.8) {
-      // 10. Animação de Reação a Dano: recuo e estremecimento defensivo
-      ctx.save();
-      const hurtJitter = (Math.random() - 0.5) * 3;
-      ctx.translate(-4 + hurtJitter, hurtJitter);
-      ctx.rotate(-0.45);
-
-      ctx.fillStyle = nailGrad;
-      ctx.beginPath();
-      ctx.moveTo(10, 5);
-      ctx.lineTo(25, 15);
-      ctx.lineTo(12, 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = '#fca5a5';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.restore();
-
-    } else if (!this.isGrounded && this.vy < -40) {
-      // 11. Animação Aérea de Salto (Subindo): ferrão inclinado aerodinamicamente para trás cortando o vento
-      ctx.save();
-      ctx.translate(-3, 1);
-      ctx.rotate(-0.32);
-
-      ctx.fillStyle = nailGrad;
-      ctx.beginPath();
-      ctx.moveTo(10, 5);
-      ctx.lineTo(25, 15);
-      ctx.lineTo(12, 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
-      ctx.restore();
-
-    } else if (!this.isGrounded && this.vy > 80) {
-      // 12. Animação Aérea de Queda (Descendo): lâmina aponta ligeiramente para cima acompanhando a gravidade
-      ctx.save();
-      const fallWind = Math.sin(Date.now() / 45) * 0.06;
-      ctx.translate(1, -1);
-      ctx.rotate(0.24 + fallWind);
-
-      ctx.fillStyle = nailGrad;
-      ctx.beginPath();
-      ctx.moveTo(10, 5);
-      ctx.lineTo(25, 15);
-      ctx.lineTo(12, 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
-      ctx.restore();
-
-    } else {
-      // 13. Ferrão antigo em repouso ao lado da capa (Design clássico com balanço de passos e respiração)
-      ctx.save();
-      const walkBobX = isMoving ? Math.sin(Date.now() / 65) * 1.5 : 0;
-      const walkBobY = isMoving ? Math.abs(Math.cos(Date.now() / 65)) * 1.4 : Math.sin(Date.now() / 380) * 0.6;
-      const walkTilt = isMoving ? Math.sin(Date.now() / 65) * 0.08 : 0;
-
-      ctx.translate(walkBobX, walkBobY);
-      ctx.rotate(walkTilt);
-
-      ctx.fillStyle = nailGrad;
-      ctx.beginPath();
-      ctx.moveTo(10, 5);
-      ctx.lineTo(25, 15);
-      ctx.lineTo(12, 7);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.restore();
+  draw(ctx: CanvasRenderingContext2D, mods: ComputedCharmModifiers, flashSetting: 'normal' | 'soft' | 'off' = 'normal', knightSkin: KnightSkinMode = 'reconstructed') {
+    drawPlayerEntity(ctx, this, mods, flashSetting, knightSkin);
   }
 
   destroy() {
@@ -2594,8 +1241,8 @@ export class Player {
 export class GameEngine {
   input = new Input();
   player = new Player();
-  arena: ArenaManager | AbsoluteKnightArena | AuraEternaArena | MoonLordArena;
-  boss: BossAI | AbsoluteKnightAI | MoonLordAI | AuraEternaAI;
+  arena: BossArena;
+  boss: BaseBoss;
 
   playerHitboxes: PlayerHitbox[] = [];
   particles: Particle[] = [];
@@ -2613,7 +1260,7 @@ export class GameEngine {
       this._screenShake = 0;
       return;
     }
-    const mult = SettingsManager.load().videoGraphics?.screenShake ?? 1.0;
+    const mult = this.cachedVideoSettings?.screenShake ?? 1.0;
     this._screenShake = val * mult;
   }
 
@@ -2626,7 +1273,7 @@ export class GameEngine {
       this._hitStopTimer = 0;
       return;
     }
-    const strength = SettingsManager.load().videoGraphics?.hitstopStrength ?? 'normal';
+    const strength = this.cachedVideoSettings?.hitstopStrength ?? 'normal';
     if (strength === 'off') {
       this._hitStopTimer = 0;
       return;
@@ -2666,34 +1313,44 @@ export class GameEngine {
   
   private lastStateBroadcastTime = 0;
   private lastBroadcastHealth = -1;
+  private lastBroadcastLifeblood = -1;
+  private lastBroadcastMaxHealth = -1;
   private lastBroadcastBossHealth = -1;
   private lastBroadcastPhase = '';
+  private lastBroadcastSoul = -1;
+  private lastBroadcastShadeCd = -1;
+  private lastBroadcastInvuln = false;
+  private lastBroadcastInvulnTenth = -1;
+  private lastBroadcastBossInvuln = false;
+  private cachedVideoSettings = SettingsManager.load().videoGraphics;
+  private unsubSettings: (() => void) | null = null;
+  private ctx: CanvasRenderingContext2D;
+  private boundLoop = (t: number) => this.loop(t);
+  private bossHudName: string;
+  private activeBossAttackKey: string = 'IDLE';
 
-  constructor(public canvas: HTMLCanvasElement, public onStateChange: (s: GameState) => void) {
+  constructor(public canvas: HTMLCanvasElement, public onStateChange: (s: GameState) => void, encounter: BossEncounter) {
+    this.ctx = this.canvas.getContext('2d', { alpha: false }) || this.canvas.getContext('2d')!;
+    this.applyResolutionSettings(this.cachedVideoSettings);
+    this.unsubSettings = SettingsManager.subscribe((s) => {
+      this.cachedVideoSettings = s.videoGraphics;
+      this.applyResolutionSettings(this.cachedVideoSettings);
+    });
     if ((window as any).Achievements) {
       (window as any).Achievements.onFightStart();
     }
     const activeBossId = BossManager.getActiveBossId();
-    if (activeBossId === 'aura_eterna') {
-      this.boss = new AuraEternaAI();
-      this.arena = new AuraEternaArena();
-    } else if (activeBossId === 'absolute_knight') {
-      this.boss = new AbsoluteKnightAI();
-      this.arena = new AbsoluteKnightArena();
-    } else if (activeBossId === 'moon_lord') {
-      this.boss = new MoonLordAI();
-      this.arena = new MoonLordArena();
-    } else {
-      this.boss = new BossAI();
-      this.arena = new ArenaManager();
-      if (activeBossId === 'lumina_guardian') {
-        this.boss.isAtomicRadiance = false; // Customize later
-      }
-    }
+    this.bossHudName = BossManager.getBossMetadata(activeBossId).name.toUpperCase();
+    this.boss = encounter.boss;
+    this.arena = encounter.arena;
     this.modifiers = CharmManager.getModifiers();
     this.isCursorCombatActive = CharmManager.isEquipped('cursor_master');
     this.player.initStats(this.modifiers);
     AudioManager.playBossMusic(activeBossId, 'PHASE_1');
+  }
+
+  getVideoSettings() {
+    return this.cachedVideoSettings;
   }
 
   refreshModifiers() {
@@ -2707,48 +1364,12 @@ export class GameEngine {
   }
 
   getBossDreamDialogue(): string {
-    if (!this.boss) return '...';
-    
-    // Radiance (BossAI)
-    if (this.boss instanceof BossAI) {
-      const quotes = [
-        '...A LUZ... NUNCA SE APAGARÁ...',
-        '...ME LEMBREM...',
-        '...EU SOU O AMANHECER DO MUNDO...',
-        '...ANTIGOS... VOCÊS CAÍRAM...',
-        '...O VAZIO NÃO PODE ME CONSUMIR...'
-      ];
-      return quotes[Math.floor(Math.random() * quotes.length)];
-    }
-
-    // Absolute Knight (AbsoluteKnightAI)
-    if (this.boss instanceof AbsoluteKnightAI) {
-      const quotes = [
-        '...Sem mente para pensar...',
-        '...Sem vontade para quebrar...',
-        '...Sem voz para clamar sofrimento...',
-        '...Nascido de Deus e do Vazio...',
-        '...Irmão... sele o destino...'
-      ];
-      return quotes[Math.floor(Math.random() * quotes.length)];
-    }
-
-    // Aura Eterna (AuraEternaAI)
-    if (this.boss instanceof AuraEternaAI) {
-      const quotes = [
-        '...A Luz que transcende o tempo...',
-        '...Eterna vigília nos céus divinos...',
-        '...Harmonia imaculada entre Sol e Vazio...',
-        '...A alma resplandece na infinidade...'
-      ];
-      return quotes[Math.floor(Math.random() * quotes.length)];
-    }
-
-    return '...O Vazio sussurra verdades esquecidas...';
+    return this.boss ? this.boss.getDreamDialogue() : '...';
   }
 
   spawnParticles(x: number, y: number, count: number, color: string, shape: 'square' | 'circle' | 'feather' | 'spore' = 'square') {
-    const settings = SettingsManager.load().videoGraphics;
+    const settings = this.cachedVideoSettings;
+    if (settings?.ultraOptimization) return;
     const isMaxOpt = !!settings?.maxOptimization;
     const quality = settings?.particlesQuality ?? 'high';
 
@@ -2814,7 +1435,7 @@ export class GameEngine {
     }
 
     // Ambient floating golden essence motes (optimized rate)
-    const settings = SettingsManager.load().videoGraphics;
+    const settings = this.cachedVideoSettings;
     const isMaxOpt = !!settings?.maxOptimization;
     if (!isMaxOpt && settings?.particlesQuality !== 'off') {
       const moteRate = settings?.particlesQuality === 'low' ? 0 : settings?.particlesQuality === 'medium' ? 0.04 : 0.10;
@@ -2838,8 +1459,19 @@ export class GameEngine {
     // 2. Update Player
     this.player.update(dt, this, this.modifiers);
 
-    // 3. Update Boss AI
+    // 3. Update Boss AI & track per-attack resource lifecycle
     this.boss.update(dt, this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, this.player.vx, this.player.vy, this.arena, this);
+    const nextAttackKey = String((this.boss as any).currentAttack || 'IDLE');
+    if (nextAttackKey !== this.activeBossAttackKey) {
+      if (this.activeBossAttackKey !== 'IDLE') {
+        this.boss.onAttackEnd?.(this.activeBossAttackKey);
+        OnDemandLifecycle.exitBossAttack(this.boss.bossId, this.activeBossAttackKey);
+      }
+      if (nextAttackKey !== 'IDLE') {
+        OnDemandLifecycle.enterBossAttack(this.boss.bossId, nextAttackKey);
+      }
+      this.activeBossAttackKey = nextAttackKey;
+    }
 
     // 4. Update Camera for Vertical Climb in Phase 5
     if (this.boss.phase === BossPhase.PHASE_5) {
@@ -2910,10 +1542,12 @@ export class GameEngine {
         this.spectralCursorFlash -= dt;
       }
 
-      // Update trailing ribbon
+      // Update trailing ribbon in-place (zero allocation)
       const nowMs = performance.now();
       this.cursorTrail.push({ x: worldMouseX, y: worldMouseY, time: nowMs });
-      this.cursorTrail = this.cursorTrail.filter(pt => nowMs - pt.time <= 240);
+      while (this.cursorTrail.length > 0 && nowMs - this.cursorTrail[0].time > 240) {
+        this.cursorTrail.shift();
+      }
 
       if (this.cursorSlashCooldown > 0) {
         this.cursorSlashCooldown -= dt;
@@ -2922,13 +1556,12 @@ export class GameEngine {
       // Detect if cursor line segment passed through the boss or clicked directly
       const isLeftDown = this.input.isDown('Mouse0');
       const isLeftJustPressed = this.input.isJustPressed('Mouse0');
-      let hitTriggered = false;
 
       if (bossHitbox) {
-        const lineCrossedBoss = lineSegmentIntersectsRect(
+        const lineCrossedBoss = lineIntersectsRect(
           this.prevWorldMouseX, this.prevWorldMouseY,
           worldMouseX, worldMouseY,
-          bossHitbox.x, bossHitbox.y, bossHitbox.w, bossHitbox.h
+          bossHitbox
         );
 
         const isCursorInsideBoss = (
@@ -2938,10 +1571,8 @@ export class GameEngine {
 
         const mouseMovedDist = Math.hypot(worldMouseX - this.prevWorldMouseX, worldMouseY - this.prevWorldMouseY);
 
-        // Strike when crossing the boss hitbox or clicking/dragging across the boss
         if ((lineCrossedBoss || isCursorInsideBoss) && mouseMovedDist > 15 && this.cursorSlashCooldown <= 0) {
-          hitTriggered = true;
-          this.cursorSlashCooldown = 0.22; // Controlled cadence: balanced attack speed
+          this.cursorSlashCooldown = 0.22;
 
           // Alternate attack pattern: 0 -> slash_down (corte baixo), 1 -> slash_up (corte cima), 2 -> thrust (pontada)
           this.cursorComboCount = (this.cursorComboCount + 1) % 3;
@@ -2973,98 +1604,12 @@ export class GameEngine {
 
           this.spawnParticles(worldMouseX, worldMouseY, 12, '#38bdf8', 'feather');
           this.spawnParticles(worldMouseX, worldMouseY, 8, '#ffffff', 'circle');
-          this.combatFx.spawnDamageNumber(worldMouseX, worldMouseY - 20, slashDmg, this.cursorAttackPattern === 'thrust' ? 'crit' : 'normal');
+          this.combatFx.spawnDamageNumber(worldMouseX, worldMouseY - 20, slashDmg, this.cursorAttackPattern === 'thrust' ? 'crit' : 'normal', this.cachedVideoSettings?.damageNumbers !== false);
         }
       }
 
-      // Cursor Master: Direct cursor slicing on Aura Eterna minions, specters, clones & crystals
-      if (this.boss instanceof AuraEternaAI) {
-        const aeBoss = this.boss as AuraEternaAI;
-        const mouseDist = Math.hypot(worldMouseX - this.prevWorldMouseX, worldMouseY - this.prevWorldMouseY);
-
-        // 1. Direct cursor slicing on Light Specters (Capangas / Minions)
-        for (const specter of aeBoss.lightSpecters) {
-          if (specter.active && !specter.destroyed) {
-            const sRect = { x: specter.x - specter.radius, y: specter.y - specter.radius, w: specter.radius * 2, h: specter.radius * 2 };
-            const lineCrossed = lineSegmentIntersectsRect(
-              this.prevWorldMouseX, this.prevWorldMouseY,
-              worldMouseX, worldMouseY,
-              sRect.x, sRect.y, sRect.w, sRect.h
-            );
-            const isInside = (
-              worldMouseX >= sRect.x && worldMouseX <= sRect.x + sRect.w &&
-              worldMouseY >= sRect.y && worldMouseY <= sRect.y + sRect.h
-            );
-
-            if ((lineCrossed || isInside) && (mouseDist > 6 || isLeftJustPressed || isLeftDown)) {
-              specter.takeDamage(24);
-              AudioManager.playNailSlash();
-              AudioManager.playNailHit();
-              this.cursorAttackAnimTimer = 0.2;
-              this.spawnParticles(specter.x, specter.y, 16, '#fef08a', 'circle');
-              this.spawnParticles(specter.x, specter.y, 8, '#ffffff', 'feather');
-              this.combatFx.spawnDamageNumber(specter.x, specter.y - 20, 24, 'crit');
-              this.player.soul = Math.min(MAX_SOUL, this.player.soul + 8);
-              break;
-            }
-          }
-        }
-
-        // 2. Direct cursor slicing on Mirror Clones (dissipates them with a radiant burst)
-        for (let i = aeBoss.mirrorClones.length - 1; i >= 0; i--) {
-          const clone = aeBoss.mirrorClones[i];
-          const cRect = { x: clone.x - 45, y: clone.y - 65, w: 90, h: 130 };
-          const lineCrossed = lineSegmentIntersectsRect(
-            this.prevWorldMouseX, this.prevWorldMouseY,
-            worldMouseX, worldMouseY,
-            cRect.x, cRect.y, cRect.w, cRect.h
-          );
-          const isInside = (
-            worldMouseX >= cRect.x && worldMouseX <= cRect.x + cRect.w &&
-            worldMouseY >= cRect.y && worldMouseY <= cRect.y + cRect.h
-          );
-
-          if ((lineCrossed || isInside) && (mouseDist > 6 || isLeftJustPressed || isLeftDown)) {
-            aeBoss.mirrorClones.splice(i, 1);
-            AudioManager.playNailSlash();
-            AudioManager.playCustomSound('impact');
-            this.spawnParticles(clone.x, clone.y, 25, '#fef08a', 'circle');
-            this.spawnParticles(clone.x, clone.y, 15, '#ffffff', 'feather');
-            this.combatFx.spawnAlert(clone.x, clone.y - 30, '✦ CLONE DISSIPADO!', 'counter');
-            this.player.soul = Math.min(MAX_SOUL, this.player.soul + 10);
-            break;
-          }
-        }
-
-        // 3. Direct cursor slicing on Arena Crystals
-        for (const crystal of aeBoss.crystals) {
-          if (crystal.active && !crystal.shattered) {
-            const chb = crystal.getHitbox();
-            if (chb) {
-              const lineCrossed = lineSegmentIntersectsRect(
-                this.prevWorldMouseX, this.prevWorldMouseY,
-                worldMouseX, worldMouseY,
-                chb.x, chb.y, chb.w, chb.h
-              );
-              const isInside = (
-                worldMouseX >= chb.x && worldMouseX <= chb.x + chb.w &&
-                worldMouseY >= chb.y && worldMouseY <= chb.y + chb.h
-              );
-
-              if ((lineCrossed || isInside) && (mouseDist > 8 || isLeftJustPressed || isLeftDown)) {
-                aeBoss.shatterCrystal(crystal, this.player, this);
-                AudioManager.playNailSlash();
-                AudioManager.playNailHit();
-                this.cursorAttackAnimTimer = 0.2;
-                this.spawnParticles(crystal.x, crystal.y, 22, crystal.type === 'blue' ? '#38bdf8' : '#4ade80', 'circle');
-                this.spawnParticles(crystal.x, crystal.y, 14, '#ffffff', 'feather');
-                this.combatFx.spawnAlert(crystal.x, crystal.y - 25, 'CRISTAL CORTADO!', 'counter');
-                this.player.soul = Math.min(MAX_SOUL, this.player.soul + 10);
-                break;
-              }
-            }
-          }
-        }
+      if (this.boss.checkCursorSlicing(this.prevWorldMouseX, this.prevWorldMouseY, worldMouseX, worldMouseY, isLeftJustPressed, isLeftDown, this)) {
+        this.cursorAttackAnimTimer = 0.2;
       }
 
       
@@ -3134,7 +1679,7 @@ export class GameEngine {
             this.playerHitboxes.push(phantomSlash);
 
             // Alerta do golpe atual (10x -> 1x)
-            this.combatFx.spawnDamageNumber(this.spectralCursorX, this.spectralCursorY - 20, 18, 'crit');
+            this.combatFx.spawnDamageNumber(this.spectralCursorX, this.spectralCursorY - 20, 18, 'crit', this.cachedVideoSettings?.damageNumbers !== false);
 
             // Se completou os 10 ataques, detona final
             if (this.spectralCursorAttacksRemaining <= 0) {
@@ -3188,9 +1733,7 @@ export class GameEngine {
           }
           
           if (isNail) {
-             if (this.boss instanceof AbsoluteKnightAI) {
-               ParrySystem.checkParry(this.player, this.boss, this);
-             }
+             this.boss.onPlayerNailHit(this.player, this);
              const isFinisher = hb.type === 'nail_finisher';
              this.hitStopTimer = isFinisher ? 0.09 : 0.05; // Hitstop effect!
              this.screenShake = isFinisher ? 0.22 : 0.12;   // Screen shake effect!
@@ -3259,434 +1802,72 @@ export class GameEngine {
         }
       }
 
-      // Pogo downward strike on orbs or swords
-      if (hb.active && hb.type === 'nail_down') {
-        // Pogo on Homing Orbs
-        if ('orbs' in this.boss && Array.isArray((this.boss as any).orbs)) {
-          for (let orb of (this.boss as any).orbs) {
-            if (orb.active && rectIntersect(hb, { x: orb.x - orb.radius, y: orb.y - orb.radius, w: orb.radius*2, h: orb.radius*2 })) {
-              this.player.vy = POGO_BOUNCE;
-              this.player.hasDoubleJump = true;
-              this.player.canDash = true;
-              hb.hasHitBoss = true;
-              orb.active = false;
-              AudioManager.playPogo();
-              this.spawnParticles(orb.x, orb.y, 20, '#fde047', 'circle');
-            }
-          }
-        }
-        // Pogo on Radial Swords
-        if ('radialSwords' in this.boss && Array.isArray((this.boss as any).radialSwords)) {
-          for (let sword of (this.boss as any).radialSwords) {
-            if (sword.active && rectIntersect(hb, { x: sword.x - 15, y: sword.y - 15, w: 30, h: 30 })) {
-              this.player.vy = POGO_BOUNCE;
-              this.player.hasDoubleJump = true;
-              this.player.canDash = true;
-              hb.hasHitBoss = true;
-              AudioManager.playPogo();
-              this.spawnParticles(sword.x, sword.y, 15, '#ffffff', 'circle');
-            }
-          }
-        }
-      }
-
-      // Hit & destroy Aura Eterna Light Specters & Clones
-      if (hb.active && this.boss instanceof AuraEternaAI) {
-        const aeBoss = this.boss as AuraEternaAI;
-        for (const specter of aeBoss.lightSpecters) {
-          if (specter.active && !specter.destroyed) {
-            const sRect = { x: specter.x - specter.radius, y: specter.y - specter.radius, w: specter.radius * 2, h: specter.radius * 2 };
-            if (rectIntersect(hb, sRect)) {
-              const dmg = hb.damage > 0 ? hb.damage : 24;
-              specter.takeDamage(dmg);
-              AudioManager.playNailHit();
-              this.spawnParticles(specter.x, specter.y, 16, '#fef08a', 'circle');
-              this.combatFx.spawnDamageNumber(specter.x, specter.y - 20, dmg, 'normal');
-              if (hb.type === 'nail_down') {
-                this.player.vy = POGO_BOUNCE;
-                this.player.hasDoubleJump = true;
-                this.player.canDash = true;
-                AudioManager.playPogo();
-              }
-              if (!hb.type.startsWith('spell') && !hb.type.includes('cursor')) {
-                this.player.soul = Math.min(MAX_SOUL, this.player.soul + 8);
-              }
-              if (hb.type === 'cursor_homing_missile' || hb.type === 'minion_fireball' || hb.type === 'grubberfly_beam') {
-                hb.destroyed = true;
-              }
-              break;
-            }
-          }
-        }
-
-        // Hit & dissipate Mirror Clones
-        for (let i = aeBoss.mirrorClones.length - 1; i >= 0; i--) {
-          const clone = aeBoss.mirrorClones[i];
-          const cRect = { x: clone.x - 45, y: clone.y - 65, w: 90, h: 130 };
-          if (rectIntersect(hb, cRect)) {
-            aeBoss.mirrorClones.splice(i, 1);
-            AudioManager.playNailHit();
-            AudioManager.playCustomSound('impact');
-            this.spawnParticles(clone.x, clone.y, 25, '#fef08a', 'circle');
-            this.spawnParticles(clone.x, clone.y, 15, '#ffffff', 'feather');
-            this.combatFx.spawnAlert(clone.x, clone.y - 30, '✦ CLONE DISSIPADO!', 'counter');
-            if (!hb.type.startsWith('spell') && !hb.type.includes('cursor')) {
-              this.player.soul = Math.min(MAX_SOUL, this.player.soul + 10);
-            }
-            if (hb.type === 'cursor_homing_missile' || hb.type === 'minion_fireball' || hb.type === 'grubberfly_beam') {
-              hb.destroyed = true;
-            }
-            break;
-          }
-        }
-
-        // Hit & shatter Aura Eterna Crystals with Nail, Spells, Nail Arts, Cursor Slashing, & Projectiles
-        for (const crystal of aeBoss.crystals) {
-          if (crystal.active && !crystal.shattered) {
-            const chb = crystal.getHitbox();
-            if (chb && rectIntersect(hb, chb)) {
-              aeBoss.shatterCrystal(crystal, this.player, this);
-              AudioManager.playNailHit();
-              this.spawnParticles(crystal.x, crystal.y, 24, crystal.type === 'blue' ? '#38bdf8' : '#4ade80', 'circle');
-              this.spawnParticles(crystal.x, crystal.y, 14, '#ffffff', 'feather');
-              this.combatFx.spawnAlert(
-                crystal.x, crystal.y - 25,
-                crystal.type === 'blue' ? '✦ CRISTAL AZUL ATIVADO!' : '✦ CRISTAL VERDE ATIVADO!',
-                'counter'
-              );
-
-              if (hb.type === 'nail_down') {
-                this.player.vy = POGO_BOUNCE;
-                this.player.hasDoubleJump = true;
-                this.player.canDash = true;
-                AudioManager.playPogo();
-              }
-              if (!hb.type.startsWith('spell') && !hb.type.includes('cursor')) {
-                this.player.soul = Math.min(MAX_SOUL, this.player.soul + 12);
-              }
-              if (hb.type === 'cursor_homing_missile' || hb.type === 'minion_fireball' || hb.type === 'grubberfly_beam') {
-                hb.destroyed = true;
-              }
-              break;
-            }
-          }
-        }
-      }
-
-      // Hit & destroy Moon Leech Clots when fighting Moon Lord
-      if (hb.active && this.boss instanceof MoonLordAI) {
-        const mlBoss = this.boss as MoonLordAI;
-        for (const clot of mlBoss.moonLeechClots) {
-          if (!clot.isDestroyed && rectIntersect(hb, { x: clot.x - clot.radius, y: clot.y - clot.radius, w: clot.radius * 2, h: clot.radius * 2 })) {
-            clot.hp -= hb.damage;
-            AudioManager.playNailHit();
-            this.spawnParticles(clot.x, clot.y, 16, '#be123c', 'circle');
-            if (clot.hp <= 0) {
-              clot.isDestroyed = true;
-              this.spawnParticles(clot.x, clot.y, 25, '#00f5d4', 'circle');
-            }
-          }
-        }
+      // Sub-entities / Pogoable hazards handled polymorphically by active Boss
+      if (hb.active) {
+        this.boss.checkPlayerAttackCollisions(hb, this);
       }
 
       if (hb.destroyed) this.playerHitboxes.splice(i, 1);
     }
 
-    // 7. Check Boss Attacks Collision with Player (All Radiance attacks cause 2 damage)
+    // 7. Check Boss & Arena Hazards Collision with Player
     if (!this.player.isAnyInvulnerable) {
       const isShadeInvuln = this.player.isShadeInvulnerable;
 
-      
-      // Boss Body Contact (Removed for Radiance per user request)
-      const isRadiance = this.boss instanceof BossAI;
-      if (!isRadiance && !(this.boss instanceof AbsoluteKnightAI)) {
-        if (rectIntersect(this.player, { x: this.boss.x - this.boss.width/2, y: this.boss.y - this.boss.height/2, w: this.boss.width, h: this.boss.height })) {
-          const isAuraEterna = this.boss instanceof AuraEternaAI;
-          const bossName = isAuraEterna ? 'Aura Eterna - Presença Radiante' : 'Moon Lord - Body Contact';
-          DamageSystem.applyDamageToPlayer(this.player, 2, bossName, this.player.x < this.boss.x ? -280 : 280, -220, this.modifiers, this, 'boss_body');
-          this.screenShake = 0.2;
-          if (isAuraEterna) {
-            this.spawnParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 16, '#fef08a', 'circle');
-          }
-        }
-      }
-
-      // Arena Spikes (Phase 2)
+      // Arena Spikes / Abyss Boundary
       if (this.arena.checkSpikeCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, 16)) {
-        DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Spike Floor', this.player.x < GAME_WIDTH / 2 ? 320 : -320, -280, this.modifiers, this, 'spikes');
+        const bossLabel = this.boss.getHudMetadata().name;
+        DamageSystem.applyDamageToPlayer(this.player, 2, `${bossLabel} - Spike Floor`, this.player.x < GAME_WIDTH / 2 ? 320 : -320, -280, this.modifiers, this, 'spikes');
         this.screenShake = 0.2;
       }
 
-      // Beams
-      for (const beam of this.boss.beams) {
-        if (beam.checkCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, 14)) {
-          DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Beam Burst', this.player.facing * -200, -220, this.modifiers, this, 'beam');
-          this.screenShake = 0.22;
-          break;
-        }
-      }
-
-      // Radial Swords
-      for (const sword of this.boss.radialSwords) {
-        if (sword.checkCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, 14)) {
-          DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Radial Sword', Math.cos(sword.angle) > 0 ? 250 : -250, -200, this.modifiers, this, 'radial_sword');
-          this.screenShake = 0.18;
-          break;
-        }
-      }
-
-      // Falling Swords
-      for (const fSword of this.boss.fallingSwords) {
-        if (fSword.checkCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, 14)) {
-          DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Falling Sword', 0, -200, this.modifiers, this, 'falling_sword');
-          this.screenShake = 0.18;
-          break;
-        }
-      }
-
-      // Sword Wall (Player can pass through gap, or phase right through with Shade Cloak / Dive invulnerability!)
-      for (const sWall of this.boss.swordWalls) {
-        if (sWall.checkCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, 14, isShadeInvuln)) {
-          DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Sword Wall', sWall.direction === 'left' ? 300 : -300, -200, this.modifiers, this, 'sword_wall');
-          this.screenShake = 0.2;
-          break;
-        }
-      }
-
-      // Wall of Light (Safe to phase through with Shade Cloak or Dive!)
-      for (const lWall of this.boss.wallsOfLight) {
-        if (lWall.checkCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, isShadeInvuln)) {
-          DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Wall of Light', lWall.direction === 'left' ? 350 : -350, -200, this.modifiers, this, 'wall_of_light');
-          this.screenShake = 0.22;
-          break;
-        }
-      }
-
-      // Homing Orbs
-      for (const orb of this.boss.orbs) {
-        if (orb.checkCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, 14)) {
-          if (isShadeInvuln) {
-            // Player dashed through it, break the orb!
-            orb.active = false;
-            AudioManager.playNailHit(); // Breaking sound
-            this.spawnParticles(orb.x, orb.y, 15, '#94a3b8', 'square'); // shadow/smoke particles
-          } else {
-            orb.active = false;
-            DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Homing Orb', orb.vx > 0 ? 250 : -250, -200, this.modifiers, this, 'homing_orb');
-            this.screenShake = 0.2;
-            this.spawnParticles(orb.x, orb.y, 25, '#fde047', 'circle');
-          }
-          break;
-        }
-      }
-
-      // Big Beam Laser (Phase 5 Climb)
-      for (const bBeam of this.boss.bigBeams) {
-        if (bBeam.checkCollision(this.player.x + this.player.w/2, this.player.y + this.player.h/2, 14)) {
-          DamageSystem.applyDamageToPlayer(this.player, 2, 'Absolute Radiance - Big Beam', 0, -260, this.modifiers, this, 'big_beam');
-          this.screenShake = 0.28;
-          break;
-        }
-      }
-
-      // --- Moon Lord Collisions ---
-      if (this.boss instanceof MoonLordAI) {
-        const mlBoss = this.boss as MoonLordAI;
-        for (let i = mlBoss.phantasmalEyes.length - 1; i >= 0; i--) {
-          const eye = mlBoss.phantasmalEyes[i];
-          const dist = Math.hypot((this.player.x + this.player.w/2) - eye.x, (this.player.y + this.player.h/2) - eye.y);
-          if (dist < eye.radius + 14) {
-            if (isShadeInvuln) {
-              mlBoss.phantasmalEyes.splice(i, 1);
-              AudioManager.playNailHit();
-              this.spawnParticles(eye.x, eye.y, 15, '#00f5d4', 'circle');
-            } else {
-              mlBoss.phantasmalEyes.splice(i, 1);
-              DamageSystem.applyDamageToPlayer(this.player, 1, 'Moon Lord - Olho Fantasmagórico', eye.vx > 0 ? 220 : -220, -180, this.modifiers, this, 'projectile');
-              this.screenShake = 0.18;
-              this.spawnParticles(eye.x, eye.y, 20, '#00f5d4', 'circle');
-            }
-          }
-        }
-      }
-
-      // --- Absolute Knight Collisions ---
-      if (this.boss instanceof AbsoluteKnightAI) {
-        const akBoss = this.boss as AbsoluteKnightAI;
-        
-        // Body Contact
-        if (akBoss.checkHit(this.player.x, this.player.y, this.player.w, this.player.h)) {
-          const knockDir = this.player.x < akBoss.x ? -300 : 300;
-          DamageSystem.applyDamageToPlayer(this.player, 1, 'Cavaleiro Absoluto - Body Contact', knockDir, -200, this.modifiers, this, 'boss_body');
-          this.screenShake = 0.15;
-          // Wall separation push: push player/boss out of wall overlap
-          if (this.player.x <= 20) {
-            this.player.x = 25;
-            akBoss.x = Math.max(90, akBoss.x + 40);
-          } else if (this.player.x + this.player.w >= GAME_WIDTH - 20) {
-            this.player.x = GAME_WIDTH - this.player.w - 25;
-            akBoss.x = Math.min(GAME_WIDTH - 90, akBoss.x - 40);
-          }
-        }
-        
-        // Slash Hitbox
-        if (akBoss.slashHitbox.active && !isShadeInvuln) {
-          const sx = akBoss.slashHitbox.x;
-          const sy = akBoss.slashHitbox.y;
-          const sw = akBoss.slashHitbox.w;
-          const sh = akBoss.slashHitbox.h;
-          if (rectIntersect(this.player, {x: sx, y: sy, w: sw, h: sh})) {
-            const clashed = ParrySystem.checkBladeClash(this.player, {x: sx, y: sy, w: sw, h: sh}, akBoss, this);
-            if (!clashed) {
-              DamageSystem.applyDamageToPlayer(this.player, 1, 'Cavaleiro Absoluto - Nail Slash', akBoss.facing * 350, -250, this.modifiers, this, 'nail_slash');
-              this.screenShake = 0.25;
-            }
-          }
-        }
-        
-        // Ground Waves
-        for (const wave of akBoss.groundWaves) {
-          if (wave.active && !isShadeInvuln && wave.checkHit(this.player.x, this.player.y, this.player.w, this.player.h)) {
-            const clashed = ParrySystem.checkBladeClash(this.player, {x: wave.x - 20, y: wave.y - 20, w: 40, h: 40}, akBoss, this);
-            if (clashed) {
-              wave.active = false;
-            } else {
-              DamageSystem.applyDamageToPlayer(this.player, 1, 'Cavaleiro Absoluto - Ground Wave', wave.facing * 300, -200, this.modifiers, this, 'ground_wave');
-              this.screenShake = 0.2;
-            }
-          }
-        }
-        
-        // Spear Rain
-        for (const spear of akBoss.spearRains) {
-          if (spear.active && !isShadeInvuln && spear.checkHit(this.player.x, this.player.y, this.player.w, this.player.h)) {
-            DamageSystem.applyDamageToPlayer(this.player, 1, 'Cavaleiro Absoluto - Spear Rain', 0, -150, this.modifiers, this, 'spear_rain');
-            this.screenShake = 0.2;
-          }
-        }
-        
-        // Black Spheres
-        for (const sphere of akBoss.blackSpheres) {
-          if (sphere.active && !isShadeInvuln && sphere.checkHit(this.player.x, this.player.y, this.player.w, this.player.h)) {
-            DamageSystem.applyDamageToPlayer(this.player, 2, 'Cavaleiro Absoluto - Black Sphere', sphere.vx > 0 ? 250 : -250, -200, this.modifiers, this, 'black_sphere');
-            this.screenShake = 0.25;
-            sphere.active = false; // Break sphere
-          }
-        }
-      }
-
-      // --- Aura Eterna Attack Collisions Against Player ---
-      if (this.boss instanceof AuraEternaAI) {
-        const aeBoss = this.boss as AuraEternaAI;
-        const px = this.player.x + this.player.w / 2;
-        const py = this.player.y + this.player.h / 2;
-        const pr = 14;
-
-        // 1. Light Bursts
-        for (const burst of aeBoss.lightBursts) {
-          if (burst.checkCollision(px, py, pr)) {
-            burst.active = false;
-            if (!isShadeInvuln) {
-              DamageSystem.applyDamageToPlayer(this.player, 1, 'Aura Eterna - Rajada de Luz', burst.vx > 0 ? 250 : -250, -180, this.modifiers, this, 'aura_burst');
-              this.screenShake = 0.18;
-            }
-            break;
-          }
-        }
-
-        // 2. Celestial Spears
-        for (const spear of aeBoss.celestialSpears) {
-          if (spear.checkCollision(px, py, pr)) {
-            if (!isShadeInvuln) {
-              const dmg = spear.state === 'exploding' ? 2 : 1;
-              DamageSystem.applyDamageToPlayer(this.player, dmg, 'Aura Eterna - Lança Celestial', 0, -200, this.modifiers, this, 'celestial_spear');
-              this.screenShake = 0.22;
-            }
-            break;
-          }
-        }
-
-        // 3. Light Sphere Rain
-        for (const sphere of aeBoss.lightSpheres) {
-          if (sphere.checkCollision(px, py, pr)) {
-            sphere.active = false;
-            if (!isShadeInvuln) {
-              DamageSystem.applyDamageToPlayer(this.player, 1, 'Aura Eterna - Chuva de Luz', 0, -180, this.modifiers, this, 'light_rain');
-              this.screenShake = 0.2;
-            }
-            break;
-          }
-        }
-
-        // 4. Light Specters
-        for (const specter of aeBoss.lightSpecters) {
-          if (specter.checkCollision(px, py, pr)) {
-            if (!isShadeInvuln) {
-              DamageSystem.applyDamageToPlayer(this.player, 1, 'Aura Eterna - Espectro de Luz', specter.vx > 0 ? 200 : -200, -160, this.modifiers, this, 'light_specter');
-              this.screenShake = 0.18;
-            }
-            specter.triggerExplosion();
-            break;
-          }
-        }
-
-        // 5. Wing Dive Trails
-        for (const trail of aeBoss.wingDiveTrails) {
-          if (trail.checkCollision(px, py, pr)) {
-            if (!isShadeInvuln) {
-              DamageSystem.applyDamageToPlayer(this.player, 1, 'Aura Eterna - Rastro Alado', 0, -140, this.modifiers, this, 'dive_trail');
-              this.screenShake = 0.15;
-            }
-            break;
-          }
-        }
-
-        // 6. Wing Dive Direct Body Hit
-        if (aeBoss.isDiving && !isShadeInvuln) {
-          const hb = aeBoss.getHitbox();
-          if (hb && rectIntersect(this.player, hb)) {
-            DamageSystem.applyDamageToPlayer(this.player, 2, 'Aura Eterna - Golpe Alado', aeBoss.facing * 350, -240, this.modifiers, this, 'wing_dive');
-            this.screenShake = 0.28;
-          }
-        }
-
-        // 7. Radiant Vortex Pull & Collision
-        if (aeBoss.isVortexActive && aeBoss.vortex) {
-          const v = aeBoss.vortex;
-          const vdx = v.x - px;
-          const vdy = v.y - py;
-          const vdist = Math.hypot(vdx, vdy);
-          // Gravitational pull towards the center if within 380px
-          if (vdist > 20 && vdist < 380 && !isShadeInvuln) {
-            const pullForce = (1 - vdist / 380) * 260 * dt;
-            this.player.x += (vdx / vdist) * pullForce;
-            this.player.y += (vdy / vdist) * pullForce * 0.5;
-          }
-          if (vdist < 45 && !isShadeInvuln) {
-            DamageSystem.applyDamageToPlayer(this.player, 2, 'Aura Eterna - Vórtice Radiante', vdx > 0 ? -260 : 260, -200, this.modifiers, this, 'radiant_vortex');
-            this.screenShake = 0.25;
-          }
-        }
-
-        // 8. Final Ray (Giant piercing holy beam)
-        for (const ray of aeBoss.finalRays) {
-          if (ray.checkCollision(px, py, pr)) {
-            if (!isShadeInvuln) {
-              DamageSystem.applyDamageToPlayer(this.player, 2, 'Aura Eterna - Raio Final', 0, -280, this.modifiers, this, 'final_ray');
-              this.screenShake = 0.32;
-            }
-            break;
-          }
-        }
-      }
-
+      // All boss attacks, projectiles, clones, waves & contact checks via polymorphic contract
+      this.boss.checkPlayerHazardCollisions(this, isShadeInvuln, dt);
     }
 
+    this.syncPlayerAbilityLifecycles();
     this.input.postUpdate();
   }
 
-  applyResolutionSettings() {
-    const settings = SettingsManager.load().videoGraphics;
+  private syncPlayerAbilityLifecycles() {
+    let hasDiveImpact = false;
+    let hasSpellHb = false;
+    let hasDreamNailHb = false;
+    let hasNailHb = false;
+
+    for (let i = 0; i < this.playerHitboxes.length; i++) {
+      const t = this.playerHitboxes[i].type;
+      if (t === 'desolate_dive_impact' || t === 'descending_dark_impact') hasDiveImpact = true;
+      else if (t === 'spell_shriek' || t === 'spell_soul' || t === 'fluke_maggot') hasSpellHb = true;
+      else if (t === 'dream_nail_slash') hasDreamNailHb = true;
+      else if (t.startsWith('nail_') || t === 'grubberfly_beam') hasNailHb = true;
+    }
+
+    const p = this.player;
+    const isDashingState = p.state === PlayerState.DASHING || p.state === PlayerState.SHADE_DASHING;
+    if (!isDashingState && p.afterimages.length === 0) {
+      OnDemandLifecycle.exitPlayerAbility('dash');
+    }
+    const isDivingState = p.state === PlayerState.DIVING || p.state === PlayerState.DESCENDING_DARK;
+    if (!isDivingState && !hasDiveImpact) {
+      OnDemandLifecycle.exitPlayerAbility('dive');
+    }
+    if (!hasSpellHb) {
+      OnDemandLifecycle.exitPlayerAbility('spell');
+    }
+    if (!p.isChargingDreamNail && !hasDreamNailHb) {
+      OnDemandLifecycle.exitPlayerAbility('dream_nail');
+    }
+    if (p.attackAnimTimer <= 0 && !hasNailHb) {
+      OnDemandLifecycle.exitPlayerAbility('nail');
+    }
+    if (p.focusTimer <= 0) {
+      OnDemandLifecycle.exitPlayerAbility('focus');
+    }
+  }
+
+  applyResolutionSettings(preloaded?: ReturnType<typeof SettingsManager.load>['videoGraphics']) {
+    const settings = preloaded ?? this.cachedVideoSettings;
     let targetW = 1600;
     let targetH = 900;
 
@@ -3705,30 +1886,15 @@ export class GameEngine {
     }
   }
 
-  draw() {
-    this.applyResolutionSettings();
-    const ctx = this.canvas.getContext('2d')!;
-    const settings = SettingsManager.load().videoGraphics;
-    const isMaxOpt = !!settings?.maxOptimization;
+  draw(preloadedSettings?: ReturnType<typeof SettingsManager.load>['videoGraphics']) {
+    const ctx = this.ctx;
+    const settings = preloadedSettings ?? this.cachedVideoSettings;
+    const isUltraOpt = !!settings?.ultraOptimization;
+    const isMaxOpt = isUltraOpt || !!settings?.maxOptimization;
     const noShadows = isMaxOpt || !!settings?.disableCanvasShadows;
     const simpleBg = isMaxOpt || !!settings?.simplifiedBackground;
 
-    // Fast Canvas Shadow Override for Maximum FPS
-    if (noShadows) {
-      try {
-        Object.defineProperty(ctx, 'shadowBlur', {
-          get: () => 0,
-          set: () => {},
-          configurable: true
-        });
-      } catch (e) {}
-    } else {
-      try {
-        delete (ctx as any).shadowBlur;
-      } catch (e) {}
-    }
-
-    ctx.imageSmoothingEnabled = settings?.imageSmoothing !== false;
+    ctx.imageSmoothingEnabled = isUltraOpt ? false : settings?.imageSmoothing !== false;
 
     ctx.save();
 
@@ -3743,127 +1909,129 @@ export class GameEngine {
       ctx.translate((Math.random() - 0.5) * shakeAmt, (Math.random() - 0.5) * shakeAmt);
     }
 
-    ctx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    // Opaque canvas base fill (faster than clearRect on { alpha: false } backing store)
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
     
     // Apply camera transform for vertical climb
     ctx.save();
     ctx.translate(0, -this.cameraY);
 
-    const time = Date.now() / 1000;
+    const time = performance.now() / 1000;
 
     // Custom background selection override
     const hasCustomBg = drawSelectedBackground(ctx, settings, this.cameraY, time);
 
     if (hasCustomBg) {
-      // Background was drawn, now just render arena elements on top
       this.arena.draw(ctx);
+    } else if (this.boss.bossId !== 'radiance') {
+      this.arena.draw(ctx, this.cameraY);
     } else {
-      // Boss-specific minimalist & atmospheric background handling
-      if (this.arena instanceof AbsoluteKnightArena || this.arena instanceof AuraEternaArena || this.arena instanceof MoonLordArena) {
-        // These boss arenas render their own dedicated minimalist, boss-matched atmospheric backgrounds & platforms
-        this.arena.draw(ctx, this.cameraY);
+      const skyTop = this.cameraY - 20;
+      const skyH = GAME_HEIGHT + 40;
+      const skyKey = isUltraOpt
+        ? 'radiance_ultra_sky'
+        : simpleBg
+          ? 'radiance_simple_sky'
+          : 'radiance_full_sky';
+      const skyStops: Array<[number, string]> = isUltraOpt
+        ? [
+            [0, '#b45309'],
+            [0.35, '#78350f'],
+            [0.72, '#3b1d0d'],
+            [1, '#120a18']
+          ]
+        : simpleBg
+          ? [
+              [0, '#fef9c3'],
+              [0.25, '#fde047'],
+              [0.55, '#f59e0b'],
+              [0.85, '#92400e'],
+              [1, '#1e1b4b']
+            ]
+          : [
+              [0, '#fef08a'],
+              [0.2, '#f59e0b'],
+              [0.5, '#78350f'],
+              [0.8, '#0f172a'],
+              [1, '#020617']
+            ];
+
+      const skySprite = getVerticalGradientSprite(skyKey, skyStops);
+      if (skySprite) {
+        ctx.drawImage(skySprite, 0, skyTop, GAME_WIDTH, skyH);
       } else {
-        // Radiance / Celestial Dream Realm background
-        if (simpleBg) {
-          // Fundo Celestial Dourado da Radiância Otimizado (Leve, fluido, sem lag e fiel ao reino dos sonhos)
-          const simpleGrad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-          simpleGrad.addColorStop(0, '#fef9c3');
-          simpleGrad.addColorStop(0.25, '#fde047');
-          simpleGrad.addColorStop(0.55, '#f59e0b');
-          simpleGrad.addColorStop(0.85, '#92400e');
-          simpleGrad.addColorStop(1, '#1e1b4b');
-          ctx.fillStyle = simpleGrad;
-          ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+        ctx.fillStyle = isUltraOpt ? '#78350f' : '#f59e0b';
+        ctx.fillRect(0, skyTop, GAME_WIDTH, skyH);
+      }
 
-          // Divine Sunlight Halo Effect
-          const sunGrad = ctx.createRadialGradient(GAME_WIDTH / 2, 280 + this.cameraY * 0.4, 0, GAME_WIDTH / 2, 280 + this.cameraY * 0.4, 850);
-          sunGrad.addColorStop(0, 'rgba(254, 240, 138, 0.4)');
-          sunGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
-          ctx.fillStyle = sunGrad;
-          ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+      if (isUltraOpt) {
+        // Ultra-cheap atmospheric sun disc & 4 distant pillars (zero blur, zero loops)
+        ctx.fillStyle = 'rgba(254, 240, 138, 0.22)';
+        ctx.beginPath();
+        ctx.arc(GAME_WIDTH / 2, this.cameraY + 260, 150, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(30, 15, 8, 0.32)';
+        ctx.fillRect(140, skyTop, 72, skyH);
+        ctx.fillRect(460, skyTop, 56, skyH);
+        ctx.fillRect(GAME_WIDTH - 516, skyTop, 56, skyH);
+        ctx.fillRect(GAME_WIDTH - 212, skyTop, 72, skyH);
+      } else if (simpleBg) {
+        ctx.fillStyle = 'rgba(254, 240, 138, 0.25)';
+        ctx.beginPath();
+        ctx.arc(GAME_WIDTH / 2, this.cameraY + 265, 190, 0, Math.PI * 2);
+        ctx.fill();
 
-          // Distant subtle dream monoliths at low opacity
-          ctx.fillStyle = '#fef08a';
-          ctx.globalAlpha = 0.08;
-          for (let i = 0; i < 6; i++) {
-            let px = ((i * 360) + (time * -6)) % (GAME_WIDTH + 720) - 360;
-            ctx.fillRect(px, -4000, 75, GAME_HEIGHT + 4000);
-          }
-          ctx.globalAlpha = 1.0;
-        } else {
-        // Sky / Abyss Background Gradient
-        const skyGrad = ctx.createLinearGradient(0, -4000, 0, GAME_HEIGHT);
-        skyGrad.addColorStop(0, '#fef08a');
-        skyGrad.addColorStop(0.2, '#f59e0b');
-        skyGrad.addColorStop(0.5, '#78350f');
-        skyGrad.addColorStop(0.8, '#0f172a');
-        skyGrad.addColorStop(1, '#020617');
-        ctx.fillStyle = skyGrad;
-        ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+        if (!isMaxOpt) {
+          drawAdditiveGlow(ctx, GAME_WIDTH / 2, 280 + this.cameraY * 0.4, 420, '#fef08a', 0.38);
+        }
 
-        // Divine Sunlight Halo Effect
-        const sunGrad = ctx.createRadialGradient(GAME_WIDTH/2, 280 + this.cameraY * 0.4, 0, GAME_WIDTH/2, 280 + this.cameraY * 0.4, 900);
-        sunGrad.addColorStop(0, 'rgba(254, 240, 138, 0.4)');
-        sunGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
-        ctx.fillStyle = sunGrad;
-        ctx.fillRect(0, -4000, GAME_WIDTH, GAME_HEIGHT + 4000);
+        ctx.fillStyle = '#fef08a';
+        ctx.globalAlpha = 0.08;
+        for (let i = 0; i < 6; i++) {
+          const px = ((i * 360) + (time * -6)) % (GAME_WIDTH + 720) - 360;
+          ctx.fillRect(px, skyTop, 75, skyH);
+        }
+        ctx.globalAlpha = 1.0;
+      } else {
+        if (!isMaxOpt) {
+          drawAdditiveGlow(ctx, GAME_WIDTH / 2, 280 + this.cameraY * 0.4, 460, '#fef08a', 0.42);
+        }
 
-        // Distant Temple Pillars (Parallax)
         ctx.fillStyle = '#fef08a';
         ctx.globalAlpha = 0.12;
         for (let i = 0; i < 8; i++) {
-            let px = ((i * 320) + (time * -10)) % (GAME_WIDTH + 640) - 320;
-            ctx.fillRect(px, -4000, 90, GAME_HEIGHT + 4000);
+          const px = ((i * 320) + (time * -10)) % (GAME_WIDTH + 640) - 320;
+          ctx.fillRect(px, skyTop, 90, skyH);
         }
         ctx.globalAlpha = 1.0;
 
-        // Volumetric God Rays
         if (settings?.godRays !== false) {
-          ctx.save();
-          ctx.globalCompositeOperation = 'screen';
+          ctx.fillStyle = '#fef08a';
           for (let r = 0; r < 5; r++) {
             const rayAngle = -0.35 + r * 0.18;
             const rayX = 150 + r * 260 + Math.sin(time * 0.5 + r) * 40;
-            const rayAlpha = 0.07 + Math.sin(time * 0.8 + r * 1.5) * 0.03;
-            const rayGrad = ctx.createLinearGradient(rayX, -1000, rayX + Math.sin(rayAngle) * 1200, 1000);
-            rayGrad.addColorStop(0, `rgba(254, 240, 138, ${rayAlpha * 1.5})`);
-            rayGrad.addColorStop(0.6, `rgba(251, 191, 36, ${rayAlpha * 0.8})`);
-            rayGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
-            ctx.fillStyle = rayGrad;
+            ctx.globalAlpha = 0.055 + Math.sin(time * 0.8 + r * 1.5) * 0.025;
             ctx.beginPath();
-            ctx.moveTo(rayX - 35, -1000);
-            ctx.lineTo(rayX + 35, -1000);
-            ctx.lineTo(rayX + 160 + Math.sin(rayAngle) * 1200, 1000);
-            ctx.lineTo(rayX - 160 + Math.sin(rayAngle) * 1200, 1000);
+            ctx.moveTo(rayX - 35, skyTop - 200);
+            ctx.lineTo(rayX + 35, skyTop - 200);
+            ctx.lineTo(rayX + 160 + Math.sin(rayAngle) * 1200, skyTop + skyH + 200);
+            ctx.lineTo(rayX - 160 + Math.sin(rayAngle) * 1200, skyTop + skyH + 200);
             ctx.fill();
           }
-          ctx.restore();
+          ctx.globalAlpha = 1.0;
         }
       }
 
-      // Render Arena (Platforms, Spikes, Floor)
       this.arena.draw(ctx);
     }
-  }
 
-    // Dynamic Player Light Aura
+    // Dynamic Player Light Aura via cached sprite
     if (!isMaxOpt) {
-      ctx.save();
-      const pAura = ctx.createRadialGradient(
-        this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 4,
-        this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 110
-      );
-      pAura.addColorStop(0, 'rgba(224, 242, 254, 0.16)');
-      pAura.addColorStop(0.5, 'rgba(56, 189, 248, 0.05)');
-      pAura.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      ctx.fillStyle = pAura;
-      ctx.beginPath();
-      ctx.arc(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 110, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawAdditiveGlow(ctx, this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 110, '#38bdf8', 0.22);
     }
 
-    // Render Particles (Frustum Culled - zero sobrecarga para partículas fora da visão)
+    // Render Particles (Frustum Culled - batched without per-particle save/restore)
     const viewMinY = this.cameraY - 60;
     const viewMaxY = this.cameraY + GAME_HEIGHT + 60;
     for (let i = 0; i < this.particles.length; i++) {
@@ -3872,15 +2040,36 @@ export class GameEngine {
         p.draw(ctx);
       }
     }
+    ctx.globalAlpha = 1.0;
 
-    // Render Boss and Projectiles
-    this.boss.draw(ctx);
+    // Render Boss and Projectiles (scoped per active attack so temporary glow sprites free when IDLE)
+    if (this.activeBossAttackKey !== 'IDLE') {
+      runWithFxScope(`boss:${this.boss.bossId}:${this.activeBossAttackKey}`, () => {
+        this.boss.draw(ctx);
+      });
+    } else {
+      this.boss.draw(ctx);
+    }
 
-    // Render Player Hitboxes & Player (Frustum Culled)
+    // Render Player Hitboxes & Player (Frustum Culled & ability-scoped)
     for (let i = 0; i < this.playerHitboxes.length; i++) {
       const hb = this.playerHitboxes[i];
       if (hb.active && hb.x + hb.w >= -40 && hb.x <= GAME_WIDTH + 40 && hb.y + hb.h >= viewMinY && hb.y <= viewMaxY) {
-        hb.draw(ctx);
+        const hbScope =
+          hb.type === 'desolate_dive_impact' || hb.type === 'descending_dark_impact'
+            ? 'player:dive'
+            : hb.type === 'spell_shriek' || hb.type === 'spell_soul' || hb.type === 'fluke_maggot'
+              ? 'player:spell'
+              : hb.type === 'dream_nail_slash'
+                ? 'player:dream_nail'
+                : hb.type.startsWith('nail_') || hb.type === 'grubberfly_beam'
+                  ? 'player:nail'
+                  : null;
+        if (hbScope) {
+          runWithFxScope(hbScope, () => hb.draw(ctx));
+        } else {
+          hb.draw(ctx);
+        }
       }
     }
 
@@ -3891,14 +2080,19 @@ export class GameEngine {
       const cloneY = this.player.y;
       ctx.translate(cloneX + this.player.w / 2, cloneY + this.player.h / 2);
       ctx.scale(this.player.facing, 1);
-      
-      // Shadow clone body silhouette with void aura
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-      ctx.shadowColor = '#818cf8';
-      ctx.shadowBlur = 18;
+
+      if (!noShadows) {
+        drawAdditiveGlow(ctx, 0, 0, 36, '#818cf8', 0.45);
+      }
+
+      // Shadow clone body silhouette
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      ctx.strokeStyle = 'rgba(129, 140, 248, 0.75)';
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.ellipse(0, 0, 16, 26, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
 
       // Glowing cyan clone eyes
       ctx.fillStyle = '#38bdf8';
@@ -3917,7 +2111,24 @@ export class GameEngine {
       ctx.restore();
     }
 
-    this.player.draw(ctx, this.modifiers);
+    const playerActiveScope =
+      this.player.state === PlayerState.DIVING || this.player.state === PlayerState.DESCENDING_DARK
+        ? 'player:dive'
+        : this.player.state === PlayerState.DASHING || this.player.state === PlayerState.SHADE_DASHING || this.player.afterimages.length > 0
+          ? 'player:dash'
+          : this.player.focusTimer > 0
+            ? 'player:focus'
+            : this.player.isChargingDreamNail
+              ? 'player:dream_nail'
+              : null;
+    const knightSkin: KnightSkinMode = settings?.knightSkin ?? 'reconstructed';
+    if (playerActiveScope) {
+      runWithFxScope(playerActiveScope, () => {
+        this.player.draw(ctx, this.modifiers, settings?.flashEffects ?? 'normal', knightSkin);
+      });
+    } else {
+      this.player.draw(ctx, this.modifiers, settings?.flashEffects ?? 'normal', knightSkin);
+    }
 
     // Render High-Fidelity Combat FX (Damage Numbers, Clash Rings, Alerts)
     this.combatFx.draw(ctx);
@@ -3961,13 +2172,14 @@ export class GameEngine {
       ctx.translate(curX, curY);
       const isLeftDown = this.input.isDown('Mouse0');
       const rotAngle = (performance.now() / 600) % (Math.PI * 2);
+      if (!noShadows) {
+        drawAdditiveGlow(ctx, 0, 0, 26, isLeftDown ? '#f43f5e' : '#38bdf8', 0.45);
+      }
       ctx.rotate(rotAngle);
 
       // Outer Rune Ring
-      ctx.strokeStyle = isLeftDown ? 'rgba(244, 63, 94, 0.9)' : 'rgba(56, 189, 248, 0.85)';
+      ctx.strokeStyle = isLeftDown ? 'rgba(244, 63, 94, 0.92)' : 'rgba(56, 189, 248, 0.9)';
       ctx.lineWidth = 2.5;
-      ctx.shadowColor = isLeftDown ? '#f43f5e' : '#38bdf8';
-      ctx.shadowBlur = 14;
       ctx.beginPath();
       ctx.arc(0, 0, 18, 0, Math.PI * 2);
       ctx.stroke();
@@ -3999,62 +2211,71 @@ export class GameEngine {
         ctx.rotate(this.cursorAttackFacing);
 
         if (this.cursorAttackPattern === 'slash_down') {
-          // Descending Slash (Corte para baixo)
           const startAng = -Math.PI * 0.75 + atkProg * 0.4;
           const endAng = Math.PI * 0.45;
+          if (!noShadows) {
+            ctx.strokeStyle = `rgba(56, 189, 248, ${atkAlpha * 0.34})`;
+            ctx.lineWidth = 22 * (1 - atkProg * 0.3);
+            ctx.beginPath();
+            ctx.arc(0, 0, 38 + atkProg * 16, startAng, endAng);
+            ctx.stroke();
+          }
           ctx.strokeStyle = `rgba(255, 255, 255, ${atkAlpha * 0.98})`;
-          ctx.lineWidth = 12 * (1 - atkProg * 0.35);
-          ctx.shadowColor = '#38bdf8';
-          ctx.shadowBlur = 18;
+          ctx.lineWidth = 10 * (1 - atkProg * 0.35);
           ctx.beginPath();
           ctx.arc(0, 0, 38 + atkProg * 16, startAng, endAng);
           ctx.stroke();
 
-          // Azure Aura
           ctx.strokeStyle = `rgba(56, 189, 248, ${atkAlpha * 0.85})`;
-          ctx.lineWidth = 5;
+          ctx.lineWidth = 4;
           ctx.beginPath();
           ctx.arc(0, 0, 46 + atkProg * 16, startAng - 0.2, endAng + 0.1);
           ctx.stroke();
         } else if (this.cursorAttackPattern === 'slash_up') {
-          // Ascending Slash (Corte para cima)
           const startAng = Math.PI * 0.75 - atkProg * 0.4;
           const endAng = -Math.PI * 0.45;
+          if (!noShadows) {
+            ctx.strokeStyle = `rgba(103, 232, 249, ${atkAlpha * 0.34})`;
+            ctx.lineWidth = 22 * (1 - atkProg * 0.3);
+            ctx.beginPath();
+            ctx.arc(0, 0, 38 + atkProg * 16, endAng, startAng);
+            ctx.stroke();
+          }
           ctx.strokeStyle = `rgba(255, 255, 255, ${atkAlpha * 0.98})`;
-          ctx.lineWidth = 12 * (1 - atkProg * 0.35);
-          ctx.shadowColor = '#67e8f9';
-          ctx.shadowBlur = 18;
+          ctx.lineWidth = 10 * (1 - atkProg * 0.35);
           ctx.beginPath();
           ctx.arc(0, 0, 38 + atkProg * 16, endAng, startAng);
           ctx.stroke();
 
-          // Cyan / Violet Aura
           ctx.strokeStyle = `rgba(168, 85, 247, ${atkAlpha * 0.85})`;
-          ctx.lineWidth = 5;
+          ctx.lineWidth = 4;
           ctx.beginPath();
           ctx.arc(0, 0, 46 + atkProg * 16, endAng - 0.1, startAng + 0.2);
           ctx.stroke();
         } else {
-          // Piercing Thrust (Pontada / Estocada perfurante)
           const thrustDist = (1 - Math.abs(atkProg - 0.4) * 1.5) * 56;
-          ctx.strokeStyle = `rgba(255, 255, 255, ${atkAlpha * 0.98})`;
-          ctx.lineWidth = 10 * (1 - atkProg * 0.4);
-          ctx.shadowColor = '#facc15';
-          ctx.shadowBlur = 20;
-
-          // Piercing spear line & tip
+          if (!noShadows) {
+            drawAdditiveGlow(ctx, thrustDist * 0.6, 0, 34, '#facc15', atkAlpha * 0.45);
+          }
+          ctx.strokeStyle = `rgba(250, 204, 21, ${atkAlpha * 0.55})`;
+          ctx.lineWidth = 16 * (1 - atkProg * 0.4);
           ctx.beginPath();
           ctx.moveTo(-10, 0);
           ctx.lineTo(thrustDist, 0);
           ctx.stroke();
 
-          // Diamond thrust flare at tip
+          ctx.strokeStyle = `rgba(255, 255, 255, ${atkAlpha * 0.98})`;
+          ctx.lineWidth = 8 * (1 - atkProg * 0.4);
+          ctx.beginPath();
+          ctx.moveTo(-10, 0);
+          ctx.lineTo(thrustDist, 0);
+          ctx.stroke();
+
           ctx.fillStyle = `rgba(254, 240, 138, ${atkAlpha})`;
           ctx.beginPath();
           ctx.arc(thrustDist, 0, 7 * (1 - atkProg * 0.5), 0, Math.PI * 2);
           ctx.fill();
 
-          // Cross glint
           ctx.strokeStyle = `rgba(255, 255, 255, ${atkAlpha * 0.9})`;
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -4077,19 +2298,18 @@ export class GameEngine {
         ctx.save();
         ctx.translate(this.cursorMagicOriginX, this.cursorMagicOriginY);
 
-        // Rotating magical seal
-        const sigilRot = (performance.now() / 250) % (Math.PI * 2);
-        ctx.rotate(sigilRot);
-
-        // Concentric glowing rune circles
         const colorA = this.cursorMagicType === 'ground' ? '#a855f7' : this.cursorMagicType === 'up' ? '#818cf8' : '#38bdf8';
         const colorB = this.cursorMagicType === 'ground' ? '#c084fc' : this.cursorMagicType === 'up' ? '#c084fc' : '#7dd3fc';
+        if (!noShadows) {
+          drawAdditiveGlow(ctx, 0, 0, ringRad * 1.15, colorB, magAlpha * 0.48);
+        }
+
+        const sigilRot = (performance.now() / 250) % (Math.PI * 2);
+        ctx.rotate(sigilRot);
 
         ctx.strokeStyle = colorA;
         ctx.globalAlpha = magAlpha * 0.85;
         ctx.lineWidth = 3 * (1 - magProg * 0.5);
-        ctx.shadowColor = colorB;
-        ctx.shadowBlur = 22;
         ctx.beginPath();
         ctx.arc(0, 0, ringRad, 0, Math.PI * 2);
         ctx.stroke();
@@ -4100,7 +2320,6 @@ export class GameEngine {
         ctx.arc(0, 0, ringRad * 0.65, 0, Math.PI * 2);
         ctx.stroke();
 
-        // 8-Pointed Ancient Arcane Seal
         for (let i = 0; i < 8; i++) {
           const ang = (i * Math.PI) / 4;
           ctx.beginPath();
@@ -4109,9 +2328,7 @@ export class GameEngine {
           ctx.stroke();
         }
 
-        // Distinct Magic Type Visual Effects
         if (this.cursorMagicType === 'ground') {
-          // Descending seismic lightning channel
           ctx.strokeStyle = `rgba(192, 132, 252, ${magAlpha * 0.9})`;
           ctx.lineWidth = 4;
           ctx.beginPath();
@@ -4119,14 +2336,12 @@ export class GameEngine {
           ctx.lineTo((Math.random() - 0.5) * 20, 90 * magProg);
           ctx.stroke();
         } else if (this.cursorMagicType === 'up') {
-          // Astral Cosmic Wings
           ctx.fillStyle = `rgba(129, 140, 248, ${magAlpha * 0.4})`;
           ctx.beginPath();
           ctx.ellipse(-ringRad * 0.6, -10, ringRad * 0.5, ringRad * 0.25, -0.4, 0, Math.PI * 2);
           ctx.ellipse(ringRad * 0.6, -10, ringRad * 0.5, ringRad * 0.25, 0.4, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          // Spiraling Soul Orbs
           ctx.fillStyle = `rgba(255, 255, 255, ${magAlpha * 0.95})`;
           for (let s = 0; s < 3; s++) {
             const sAng = (s * Math.PI * 2) / 3 + sigilRot * 2;
@@ -4139,7 +2354,7 @@ export class GameEngine {
         ctx.restore();
       }
 
-      // 3. Draw 2º Cursor Fantasma Autônomo (Surge na tela e ataca 10 vezes o chefe)
+      // 3. Draw 2º Cursor Fantasma Autônomo
       if (this.spectralCursorActive && this.spectralCursorAttacksRemaining > 0) {
         ctx.save();
         ctx.translate(this.spectralCursorX, this.spectralCursorY);
@@ -4147,12 +2362,13 @@ export class GameEngine {
         const isFlashing = this.spectralCursorFlash > 0;
         const attacksLeft = this.spectralCursorAttacksRemaining;
 
-        // Radiant Astral Aura & Pulse
+        if (!noShadows) {
+          drawAdditiveGlow(ctx, 0, 0, 42, isFlashing ? '#ffffff' : '#facc15', 0.55);
+        }
+
         const auraPulse = Math.sin(performance.now() / 80) * 4;
-        ctx.strokeStyle = isFlashing ? '#ffffff' : 'rgba(250, 204, 21, 0.9)';
+        ctx.strokeStyle = isFlashing ? '#ffffff' : 'rgba(250, 204, 21, 0.92)';
         ctx.lineWidth = 3;
-        ctx.shadowColor = isFlashing ? '#ffffff' : '#facc15';
-        ctx.shadowBlur = 22;
         ctx.beginPath();
         ctx.arc(0, 0, 28 + auraPulse, 0, Math.PI * 2);
         ctx.stroke();
@@ -4245,16 +2461,20 @@ export class GameEngine {
 
     ctx.restore(); // Restore camera transform
 
-    // Cinematic Vignette
+    // Atmospheric Foreground Silhouettes & Chains
+    if (!isMaxOpt && !simpleBg) {
+      drawForegroundFrame(ctx, time);
+    }
+
+    // Cached Cinematic Vignette
     if (!isMaxOpt && settings?.vignette !== false) {
-      const vigGrad = ctx.createRadialGradient(
-        GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH * 0.35,
-        GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH * 0.72
-      );
-      vigGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      vigGrad.addColorStop(1, 'rgba(2, 6, 23, 0.42)');
-      ctx.fillStyle = vigGrad;
-      ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+      const vigSprite = getVignetteSprite();
+      if (vigSprite) {
+        ctx.save();
+        ctx.globalAlpha = 0.58;
+        ctx.drawImage(vigSprite, 0, 0, GAME_WIDTH, GAME_HEIGHT);
+        ctx.restore();
+      }
     }
 
     // Atmospheric Tint Filter
@@ -4275,7 +2495,7 @@ export class GameEngine {
     ctx.restore(); // Restore screenshake
   }
 
-  drawHUD(ctx: CanvasRenderingContext2D) {
+  drawHUD(ctx: CanvasRenderingContext2D, noShadows: boolean = false) {
     ctx.save();
     // Reset any transform for HUD
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -4283,30 +2503,22 @@ export class GameEngine {
     const scaleY = this.canvas.height / GAME_HEIGHT;
     ctx.scale(scaleX, scaleY);
 
+    const nowMs = performance.now();
     const soulPercent = Math.min(100, Math.max(0, (this.player.soul / MAX_SOUL) * 100));
     const isSoulFull = this.player.soul >= MAX_SOUL;
 
     // 1. Soul Vessel
     const vx = 65, vy = 65, vr = 42;
-    
-    // Radiant Glow if full
-    if (isSoulFull) {
-      const pulse = Math.sin(Date.now() / 250) * 6;
-      const grad = ctx.createRadialGradient(vx, vy, vr - 5, vx, vy, vr + 12 + pulse);
-      grad.addColorStop(0, 'rgba(224, 242, 254, 0.4)');
-      grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(vx, vy, vr + 12 + pulse, 0, Math.PI * 2);
-      ctx.fill();
+
+    if (isSoulFull && !noShadows) {
+      const pulse = Math.sin(nowMs / 250) * 6;
+      drawAdditiveGlow(ctx, vx, vy, vr + 20 + pulse, '#38bdf8', 0.45);
     }
 
-    // Outer Frame (Deep dark steel)
+    // Outer Frame (Deep dark steel with subtle rim)
     ctx.fillStyle = '#05070d';
-    ctx.strokeStyle = '#334155';
+    ctx.strokeStyle = isSoulFull ? '#7dd3fc' : '#334155';
     ctx.lineWidth = 4;
-    ctx.shadowColor = '#000000';
-    ctx.shadowBlur = 10;
     ctx.beginPath();
     ctx.arc(vx, vy, vr, 0, Math.PI * 2);
     ctx.fill();
@@ -4314,10 +2526,10 @@ export class GameEngine {
 
     // Decorative Notches
     ctx.fillStyle = '#94a3b8';
-    for(let i=0; i<4; i++) {
-      const ang = i * Math.PI / 2;
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2;
       ctx.beginPath();
-      ctx.arc(vx + Math.cos(ang)*vr, vy + Math.sin(ang)*vr, 2, 0, Math.PI*2);
+      ctx.arc(vx + Math.cos(ang) * vr, vy + Math.sin(ang) * vr, 2, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -4329,22 +2541,61 @@ export class GameEngine {
     ctx.fillStyle = '#090d16';
     ctx.fill();
 
-    // Soul Fill (Liquid white/cyan)
+    // Soul Fill (ultra-fast flat fill when shadows/effects disabled, animated wave otherwise)
     if (soulPercent > 0) {
-      const fillHeight = (soulPercent / 100) * (vr * 1.64);
-      const grad = ctx.createLinearGradient(0, vy + vr * 0.82 - fillHeight, 0, vy + vr * 0.82);
-      grad.addColorStop(0, '#ffffff');
-      grad.addColorStop(1, '#e0f2fe');
-      ctx.fillStyle = grad;
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 15;
-      ctx.fillRect(vx - vr, vy + vr * 0.82 - fillHeight, vr * 2, fillHeight);
-      
-      // Reflection highlight
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
-      ctx.beginPath();
-      ctx.ellipse(vx - 10, vy - 10, 8, 15, 0.4, 0, Math.PI * 2);
-      ctx.fill();
+      const innerR = vr * 0.82;
+      const fillHeight = (soulPercent / 100) * (innerR * 2);
+      const topY = vy + innerR - fillHeight;
+      const bottomY = vy + innerR + 4;
+
+      if (noShadows) {
+        ctx.fillStyle = isSoulFull ? '#ffffff' : '#e0f2fe';
+        ctx.fillRect(vx - innerR - 2, topY, innerR * 2 + 4, bottomY - topY);
+      } else {
+        const wavePhase = nowMs / 220;
+        const waveAmp = soulPercent >= 99 ? 1.2 : 3.2;
+
+        ctx.fillStyle = isSoulFull ? '#ffffff' : '#e0f2fe';
+        ctx.beginPath();
+        ctx.moveTo(vx - innerR - 4, bottomY);
+        for (let xOff = -innerR - 4; xOff <= innerR + 4; xOff += 8) {
+          const wy = topY + Math.sin(wavePhase + xOff * 0.14) * waveAmp;
+          ctx.lineTo(vx + xOff, wy);
+        }
+        ctx.lineTo(vx + innerR + 4, bottomY);
+        ctx.closePath();
+        ctx.fill();
+
+        // Soft brighter meniscus lip
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let xOff = -innerR; xOff <= innerR; xOff += 8) {
+          const wy = topY + Math.sin(wavePhase + xOff * 0.14) * waveAmp;
+          if (xOff === -innerR) ctx.moveTo(vx + xOff, wy);
+          else ctx.lineTo(vx + xOff, wy);
+        }
+        ctx.stroke();
+
+        // Tiny ascending soul bubbles inside liquid
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        for (let b = 0; b < 3; b++) {
+          const bCycle = ((nowMs / 950 + b * 0.33) % 1);
+          const by = bottomY - bCycle * fillHeight;
+          if (by > topY + 3) {
+            const bx = vx + Math.sin(b * 2.1 + bCycle * 5) * 14;
+            ctx.beginPath();
+            ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Reflection highlight
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.beginPath();
+        ctx.ellipse(vx - 11, vy - 10, 7, 14, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.restore();
 
@@ -4352,12 +2603,12 @@ export class GameEngine {
     const mx = 135, my = 50;
     for (let i = 0; i < this.player.maxHealth; i++) {
       const isFull = i < this.player.health;
-      this.drawMask(ctx, mx + i * 38, my, isFull, false);
+      this.drawMask(ctx, mx + i * 38, my, isFull, false, noShadows);
     }
     // Lifeblood
     if (this.player.lifeblood > 0) {
       for (let i = 0; i < this.player.lifeblood; i++) {
-        this.drawMask(ctx, mx + (this.player.maxHealth + i) * 38, my, true, true);
+        this.drawMask(ctx, mx + (this.player.maxHealth + i) * 38, my, true, true, noShadows);
       }
     }
 
@@ -4376,74 +2627,78 @@ export class GameEngine {
       ctx.fill();
       ctx.stroke();
 
-      // Fill (Amber to Gold)
+      // Fill (cached horizontal gradient sprite cropped cleanly without stencil clip())
       if (hpRatio > 0) {
-        const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
-        grad.addColorStop(0, '#ea580c'); // Orange
-        grad.addColorStop(0.5, '#f59e0b'); // Amber
-        grad.addColorStop(1, '#fef3c7'); // Light Gold
-        ctx.fillStyle = grad;
-        ctx.shadowColor = '#facc15';
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.roundRect(bx + 2, by + 2, (bw - 4) * hpRatio, bh - 4, 5);
-        ctx.fill();
+        const fillW = Math.max(4, (bw - 4) * hpRatio);
+        const hpSprite = getHorizontalGradientSprite('boss_hp_amber', [
+          [0, '#ea580c'],
+          [0.5, '#f59e0b'],
+          [1, '#fef3c7']
+        ], 256);
+
+        if (hpSprite) {
+          const srcW = Math.max(1, Math.round(hpSprite.width * hpRatio));
+          ctx.drawImage(hpSprite, 0, 0, srcW, hpSprite.height, bx + 2, by + 2, fillW, bh - 4);
+        } else {
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(bx + 2, by + 2, fillW, bh - 4);
+        }
+        // Subtle top bevel shine
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+        ctx.fillRect(bx + 2, by + 2, fillW, 3);
+
+        if (!noShadows) {
+          drawAdditiveGlow(ctx, bx + 2 + fillW, by + bh / 2, 18, '#fde047', 0.4);
+        }
       }
-      
-      // Boss Name
-      ctx.fillStyle = '#fde047';
+
+      // Boss Name with clean dark outline instead of shadowBlur
       ctx.font = 'bold 16px serif';
       ctx.textAlign = 'center';
       ctx.letterSpacing = '2px';
-      ctx.shadowColor = '#000000';
-      ctx.shadowBlur = 4;
-      const bossName = BossManager.getBossMetadata(BossManager.getActiveBossId()).name.toUpperCase();
-      ctx.fillText(bossName, GAME_WIDTH / 2, by - 12);
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 3.5;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(this.bossHudName, GAME_WIDTH / 2, by - 12);
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(this.bossHudName, GAME_WIDTH / 2, by - 12);
     }
 
     ctx.restore();
   }
 
-  private drawMask(ctx: CanvasRenderingContext2D, x: number, y: number, isFull: boolean, isLifeblood: boolean) {
+  private drawMask(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    isFull: boolean,
+    isLifeblood: boolean,
+    noShadows: boolean
+  ) {
+    const sprite = getMaskSprite(isFull ? (isLifeblood ? 'lifeblood' : 'full') : 'empty');
+    if (sprite) {
+      if (isFull && isLifeblood && !noShadows) {
+        drawAdditiveGlow(ctx, x, y, 22, '#38bdf8', 0.42);
+      }
+      ctx.drawImage(sprite, x - 24, y - 26);
+      return;
+    }
+
     ctx.save();
     ctx.translate(x, y);
     if (isFull) {
-      if (isLifeblood) {
-        ctx.fillStyle = '#0ea5e9'; // Lifeblood cyan
-        ctx.shadowColor = '#38bdf8';
-        ctx.shadowBlur = 12;
-      } else {
-        ctx.fillStyle = '#f8fafc'; // Ivory white
-        ctx.shadowColor = '#000000';
-        ctx.shadowBlur = 6;
-      }
-      
-      // Better mask shape (Hollow Knight inspired skull)
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 2.4;
+      ctx.fillStyle = isLifeblood ? '#0ea5e9' : '#f8fafc';
       ctx.beginPath();
       ctx.moveTo(0, -18);
       ctx.bezierCurveTo(12, -18, 14, 8, 0, 18);
       ctx.bezierCurveTo(-14, 8, -12, -18, 0, -18);
+      ctx.stroke();
       ctx.fill();
-
-      // Eyes
-      ctx.fillStyle = '#090d16';
-      ctx.beginPath();
-      ctx.ellipse(-4.5, 2, 2.5, 4.5, -0.15, 0, Math.PI * 2);
-      ctx.ellipse(4.5, 2, 2.5, 4.5, 0.15, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Glint
-      if (!isLifeblood) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-        ctx.beginPath();
-        ctx.arc(-3, -8, 1.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
     } else {
-      // Broken mask socket
       ctx.globalAlpha = 0.4;
       ctx.strokeStyle = '#475569';
-      ctx.setLineDash([3, 2]);
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(0, -18);
@@ -4481,9 +2736,9 @@ export class GameEngine {
 
   loop(time: number) {
     if (!this.running) return;
-    this.rafId = requestAnimationFrame(this.loop.bind(this));
+    this.rafId = requestAnimationFrame(this.boundLoop);
 
-    const settings = SettingsManager.load().videoGraphics;
+    const settings = this.cachedVideoSettings;
     const targetFps = settings?.targetFps ?? 60;
     
     // If targetFps > 0, lock frame rate smoothly
@@ -4497,26 +2752,47 @@ export class GameEngine {
 
     let dt = (time - this.lastTime) / 1000;
     this.lastTime = time;
-    if (dt > 0.1) dt = 0.1;
+    if (dt > 0.05) dt = 0.05;
+    if (dt < 0.001) dt = 0.001;
     
-    const ctx = this.canvas.getContext('2d')!;
     this.update(dt);
-    this.draw();
+    this.draw(settings);
     
     const isPlayerDead = this.player.health <= 0 && this.player.lifeblood <= 0;
     const isVictory = this.boss.isDefeated;
 
-    const now = performance.now();
-    const shouldBroadcastImmediate = isPlayerDead || isVictory || 
-      (this.player.health !== this.lastBroadcastHealth) || 
-      (this.boss.health !== this.lastBroadcastBossHealth) || 
-      (this.boss.phase !== this.lastBroadcastPhase);
+    const soulRounded = Math.round(this.player.soul);
+    const shadeCdTenth = Math.ceil(Math.max(0, this.player.shadeCloakCooldownTimer) * 10);
+    const invulnTenth = Math.ceil(Math.max(0, this.player.invulnTimer) * 10);
+    const playerInvulnFlag = this.player.isAnyInvulnerable;
+    const isBossInvuln = this.boss.isInvulnerable();
 
-    if (shouldBroadcastImmediate || (now - this.lastStateBroadcastTime >= 50)) {
-      this.lastStateBroadcastTime = now;
+    const hasImmediateDelta = isPlayerDead || isVictory ||
+      this.player.health !== this.lastBroadcastHealth ||
+      this.player.lifeblood !== this.lastBroadcastLifeblood ||
+      this.player.maxHealth !== this.lastBroadcastMaxHealth ||
+      this.boss.health !== this.lastBroadcastBossHealth ||
+      this.boss.phase !== this.lastBroadcastPhase ||
+      playerInvulnFlag !== this.lastBroadcastInvuln ||
+      isBossInvuln !== this.lastBroadcastBossInvuln;
+
+    const hasThrottledDelta =
+      soulRounded !== this.lastBroadcastSoul ||
+      shadeCdTenth !== this.lastBroadcastShadeCd ||
+      invulnTenth !== this.lastBroadcastInvulnTenth;
+
+    if (hasImmediateDelta || (hasThrottledDelta && (time - this.lastStateBroadcastTime >= 110))) {
+      this.lastStateBroadcastTime = time;
       this.lastBroadcastHealth = this.player.health;
+      this.lastBroadcastLifeblood = this.player.lifeblood;
+      this.lastBroadcastMaxHealth = this.player.maxHealth;
       this.lastBroadcastBossHealth = this.boss.health;
       this.lastBroadcastPhase = this.boss.phase;
+      this.lastBroadcastSoul = soulRounded;
+      this.lastBroadcastShadeCd = shadeCdTenth;
+      this.lastBroadcastInvuln = playerInvulnFlag;
+      this.lastBroadcastInvulnTenth = invulnTenth;
+      this.lastBroadcastBossInvuln = isBossInvuln;
 
       let invulnReason = 'NONE';
       if (this.player.invulnTimer > 0) {
@@ -4527,7 +2803,7 @@ export class GameEngine {
         invulnReason = 'DIVE';
       }
 
-      const isBossInvuln = this.boss.invulnTimer > 0 || this.boss.phase === BossPhase.INTRO || this.boss.phase === BossPhase.TRANSITION_3_4 || (this.boss.isTeleporting && this.boss.teleportAlpha < 0.4);
+      const hudMeta = this.boss.getHudMetadata();
 
       this.onStateChange({
         playerHealth: this.player.health,
@@ -4537,7 +2813,7 @@ export class GameEngine {
         bossHealth: this.boss.health,
         bossMaxHealth: this.boss.maxHealth,
         bossPhase: this.boss.phase,
-        phaseName: this.boss.phase,
+        phaseName: hudMeta.title || this.boss.phase,
         isGameOver: isPlayerDead,
         isVictory: isVictory,
         equippedCharms: CharmManager.getState().equipped,
@@ -4547,11 +2823,14 @@ export class GameEngine {
         hasDive: AbilityManager.hasAbility('DESOLATE_DIVE') || AbilityManager.hasAbility('DESCENDING_DARK'),
         isDescendingDark: AbilityManager.hasAbility('DESCENDING_DARK'),
         playerState: this.player.state,
-        playerInvulnerable: this.player.isAnyInvulnerable,
+        playerInvulnerable: playerInvulnFlag,
         playerInvulnTimer: Math.max(0, this.player.invulnTimer),
         playerInvulnReason: invulnReason,
         bossInvulnerable: isBossInvuln,
-        bossInvulnTimer: Math.max(0, this.boss.invulnTimer)
+        bossInvulnTimer: Math.max(0, this.boss.invulnTimer),
+        bossName: hudMeta.name,
+        bossTitle: hudMeta.title,
+        bossTheme: hudMeta.theme
       });
     }
     
@@ -4561,7 +2840,7 @@ export class GameEngine {
           (window as any).Achievements.onPlayerDeath();
         }
         if (isVictory) {
-          const isAtomic = !!(this.boss as any)?.isAtomicRadiance;
+          const isAtomic = this.boss.isAtomicMode();
           const equippedCharms = CharmManager.getState().equipped;
           const charmCount = equippedCharms.length;
           const hasCheats = !!this.isCursorCombatActive;
@@ -4588,7 +2867,7 @@ export class GameEngine {
     }
     this.running = true;
     this.lastTime = performance.now();
-    this.rafId = requestAnimationFrame(this.loop.bind(this));
+    this.rafId = requestAnimationFrame(this.boundLoop);
   }
 
   stop() {
@@ -4599,10 +2878,15 @@ export class GameEngine {
 
   destroy() {
     this.stop();
+    if (this.unsubSettings) {
+      this.unsubSettings();
+      this.unsubSettings = null;
+    }
     this.cleanup();
   }
 
   cleanup() {
+    this.activeBossAttackKey = 'IDLE';
     if (this.boss && typeof (this.boss as any).destroy === 'function') {
       try { (this.boss as any).destroy(); } catch (e) {}
     }
@@ -4618,5 +2902,6 @@ export class GameEngine {
     if (this.combatFx) {
       try { this.combatFx.clear(); } catch (e) {}
     }
+    OnDemandLifecycle.purgeFightSession();
   }
 }

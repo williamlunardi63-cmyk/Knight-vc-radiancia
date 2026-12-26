@@ -85,7 +85,7 @@ export interface VideoGraphicsSettings {
   targetFps: number; // 0 = Ilimitado, 30, 60, 120, 144, 240
   displayMode: 'fit' | 'fill' | 'stretch'; // 16:9 Letterbox, Preencher Tela, Esticar
   imageSmoothing: boolean; // Suavização Bilinear vs Pixel Nítido Crisp
-  renderQuality: 'ultra' | 'high' | 'medium' | 'low' | 'max_performance' | 'custom';
+  renderQuality: 'ultra' | 'high' | 'medium' | 'low' | 'max_performance' | 'ultra_optimization' | 'custom';
   particlesQuality: 'high' | 'medium' | 'low' | 'off';
   screenShake: number; // 1.0 (100%), 0.5 (50%), 0.0 (Desativado)
   vignette: boolean;
@@ -97,10 +97,14 @@ export interface VideoGraphicsSettings {
   damageNumbers: boolean;
   customCursorTrail: boolean;
   maxOptimization: boolean; // Otimização Máxima (Modo Batata / Ultra Fluido 60+ FPS)
+  ultraOptimization?: boolean; // Ultra Otimização (Máximo absoluto de FPS, 360p, zero partículas e zero pós-efeitos)
   disableCanvasShadows: boolean; // Desativa sombras pesadas do Canvas (shadowBlur)
   simplifiedBackground: boolean; // Fundo minimalista ultra rápido (sem gradientes múltiplos nem god rays)
   selectedBackground: 'default' | 'pantheon' | 'atomic' | 'radiance' | 'void' | 'eternal'; // Fundo selecionado
+  knightSkin?: KnightSkinMode; // Visual do Cavaleiro (Reconstruído inspirado ou Original Clássico)
 }
+
+export type KnightSkinMode = 'reconstructed' | 'classic';
 
 export const DEFAULT_VIDEO_GRAPHICS_SETTINGS: VideoGraphicsSettings = {
   resolutionScale: 1.0,
@@ -124,9 +128,11 @@ export const DEFAULT_VIDEO_GRAPHICS_SETTINGS: VideoGraphicsSettings = {
   damageNumbers: true,
   customCursorTrail: true,
   maxOptimization: false,
+  ultraOptimization: false,
   disableCanvasShadows: false,
   simplifiedBackground: false,
   selectedBackground: 'default',
+  knightSkin: 'reconstructed',
 };
 
 export interface SettingsData {
@@ -242,10 +248,13 @@ export const SettingsManager = {
 
   applyMaxOptimization(): VideoGraphicsSettings {
     const maxOptSettings: Partial<VideoGraphicsSettings> = {
+      ultraOptimization: false,
       maxOptimization: true,
       renderQuality: 'max_performance',
       resolutionPreset: '540p',
       resolutionScale: 0.6,
+      customWidth: 960,
+      customHeight: 540,
       particlesQuality: 'off',
       disableCanvasShadows: true,
       simplifiedBackground: true,
@@ -262,6 +271,34 @@ export const SettingsManager = {
     };
     this.updateVideoGraphics(maxOptSettings);
     return { ...this.load().videoGraphics, ...maxOptSettings };
+  },
+
+  applyUltraOptimization(): VideoGraphicsSettings {
+    const ultraOptSettings: Partial<VideoGraphicsSettings> = {
+      ultraOptimization: true,
+      maxOptimization: true,
+      renderQuality: 'ultra_optimization',
+      resolutionPreset: 'custom',
+      resolutionScale: 0.4,
+      customWidth: 640,
+      customHeight: 360,
+      particlesQuality: 'off',
+      disableCanvasShadows: true,
+      simplifiedBackground: true,
+      godRays: false,
+      vignette: false,
+      screenShake: 0,
+      hitstopStrength: 'off',
+      flashEffects: 'off',
+      customCursorTrail: false,
+      atmosphereFilter: 'off',
+      imageSmoothing: false,
+      vsync: true,
+      targetFps: 60,
+      damageNumbers: true
+    };
+    this.updateVideoGraphics(ultraOptSettings);
+    return { ...this.load().videoGraphics, ...ultraOptSettings };
   }
 };
 

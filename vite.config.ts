@@ -5,42 +5,52 @@ import {defineConfig} from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const isElectronBuild = process.env.ELECTRON_BUILD === 'true';
+
   return {
+    base: isElectronBuild ? './' : '/',
     plugins: [
-      react(), 
+      react(),
       tailwindcss(),
-      VitePWA({
-        registerType: 'autoUpdate',
-        includeAssets: ['pwa-192x192.svg', 'pwa-512x512.svg'],
-        manifest: {
-          id: '/',
-          name: 'Vazio e Luz - Hollow Knight Boss Battle',
-          short_name: 'Vazio e Luz',
-          description: 'A boss rush survival game.',
-          theme_color: '#020617',
-          background_color: '#020617',
-          display: 'standalone',
-          start_url: '/',
-          scope: '/',
-          icons: [
-            {
-              src: '/pwa-192x192.svg',
-              sizes: '192x192',
-              type: 'image/svg+xml',
-              purpose: 'any maskable'
-            },
-            {
-              src: '/pwa-512x512.svg',
-              sizes: '512x512',
-              type: 'image/svg+xml',
-              purpose: 'any maskable'
-            }
+      ...(!isElectronBuild
+        ? [
+            VitePWA({
+              registerType: 'autoUpdate',
+              includeAssets: ['pwa-192x192.svg', 'pwa-512x512.svg'],
+              manifest: {
+                id: '/',
+                name: 'Vazio e Luz - Hollow Knight Boss Battle',
+                short_name: 'Vazio e Luz',
+                description: 'A boss rush survival game.',
+                theme_color: '#020617',
+                background_color: '#020617',
+                display: 'standalone',
+                start_url: '/',
+                scope: '/',
+                icons: [
+                  {
+                    src: '/pwa-192x192.svg',
+                    sizes: '192x192',
+                    type: 'image/svg+xml',
+                    purpose: 'any maskable'
+                  },
+                  {
+                    src: '/pwa-512x512.svg',
+                    sizes: '512x512',
+                    type: 'image/svg+xml',
+                    purpose: 'any maskable'
+                  }
+                ]
+              },
+              workbox: {
+                maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+              },
+              devOptions: {
+                enabled: false,
+              }
+            })
           ]
-        },
-        devOptions: {
-          enabled: false,
-        }
-      })
+        : [])
     ],
     resolve: {
       alias: {

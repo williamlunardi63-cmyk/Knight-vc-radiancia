@@ -8,6 +8,8 @@ export class Input {
   gamepadBindings: GamepadBindings;
   gamepadPrevButtons: boolean[] = [];
   gamepadCurrButtons: boolean[] = [];
+  gamepadPrevDirs = { left: false, right: false, up: false, down: false };
+  gamepadCurrDirs = { left: false, right: false, up: false, down: false };
   mouseX: number = 0;
   mouseY: number = 0;
   prevMouseX: number = 0;
@@ -28,6 +30,8 @@ export class Input {
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('auxclick', this.onAuxClick);
+    window.addEventListener('blur', this.onWindowBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
   reloadBindings() {
@@ -44,10 +48,29 @@ export class Input {
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('auxclick', this.onAuxClick);
+    window.removeEventListener('blur', this.onWindowBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
   }
 
+  onWindowBlur = () => {
+    this.keys.clear();
+    this.justPressed.clear();
+  };
+
+  onVisibilityChange = () => {
+    if (document.hidden) {
+      this.keys.clear();
+      this.justPressed.clear();
+    }
+  };
+
   onKeyDown = (e: KeyboardEvent) => {
-    if (!this.keys.has(e.code)) {
+    const target = e.target as HTMLElement | null;
+    const isTyping = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+    if (!isTyping && (e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'Space')) {
+      e.preventDefault();
+    }
+    if (!e.repeat && !this.keys.has(e.code)) {
       this.justPressed.add(e.code);
     }
     this.keys.add(e.code);
@@ -180,13 +203,29 @@ export class Input {
     }
 
     if (!activeGp) {
-      this.gamepadCurrButtons = [];
-      this.gamepadPrevButtons = [];
+      this.gamepadCurrButtons.length = 0;
+      this.gamepadPrevButtons.length = 0;
+      this.gamepadPrevDirs = { left: false, right: false, up: false, down: false };
+      this.gamepadCurrDirs = { left: false, right: false, up: false, down: false };
       return;
     }
 
-    this.gamepadPrevButtons = [...this.gamepadCurrButtons];
-    this.gamepadCurrButtons = activeGp.buttons.map(b => b.pressed);
+    const len = activeGp.buttons.length;
+    this.gamepadPrevButtons.length = len;
+    this.gamepadCurrButtons.length = len;
+    for (let i = 0; i < len; i++) {
+      this.gamepadPrevButtons[i] = !!this.gamepadCurrButtons[i];
+      this.gamepadCurrButtons[i] = activeGp.buttons[i].pressed;
+    }
+
+    const deadzone = 0.32;
+    this.gamepadPrevDirs = { ...this.gamepadCurrDirs };
+    this.gamepadCurrDirs = {
+      left: (activeGp.axes[0] ?? 0) < -deadzone || Boolean(activeGp.buttons[14]?.pressed),
+      right: (activeGp.axes[0] ?? 0) > deadzone || Boolean(activeGp.buttons[15]?.pressed),
+      up: (activeGp.axes[1] ?? 0) < -deadzone || Boolean(activeGp.buttons[12]?.pressed),
+      down: (activeGp.axes[1] ?? 0) > deadzone || Boolean(activeGp.buttons[13]?.pressed),
+    };
   }
 
   isGamepadButtonDown(btnIndex: number): boolean {
@@ -198,51 +237,19 @@ export class Input {
   }
 
   isGamepadAxisLeft(): boolean {
-    if (typeof navigator === 'undefined' || !navigator.getGamepads) return false;
-    const gamepads = navigator.getGamepads();
-    for (let i = 0; i < gamepads.length; i++) {
-      const gp = gamepads[i];
-      if (gp && gp.connected) {
-        if (gp.axes[0] < -0.5 || (gp.buttons[14] && gp.buttons[14].pressed)) return true;
-      }
-    }
-    return false;
+    return this.gamepadCurrDirs.left;
   }
 
   isGamepadAxisRight(): boolean {
-    if (typeof navigator === 'undefined' || !navigator.getGamepads) return false;
-    const gamepads = navigator.getGamepads();
-    for (let i = 0; i < gamepads.length; i++) {
-      const gp = gamepads[i];
-      if (gp && gp.connected) {
-        if (gp.axes[0] > 0.5 || (gp.buttons[15] && gp.buttons[15].pressed)) return true;
-      }
-    }
-    return false;
+    return this.gamepadCurrDirs.right;
   }
 
   isGamepadAxisUp(): boolean {
-    if (typeof navigator === 'undefined' || !navigator.getGamepads) return false;
-    const gamepads = navigator.getGamepads();
-    for (let i = 0; i < gamepads.length; i++) {
-      const gp = gamepads[i];
-      if (gp && gp.connected) {
-        if (gp.axes[1] < -0.5 || (gp.buttons[12] && gp.buttons[12].pressed)) return true;
-      }
-    }
-    return false;
+    return this.gamepadCurrDirs.up;
   }
 
   isGamepadAxisDown(): boolean {
-    if (typeof navigator === 'undefined' || !navigator.getGamepads) return false;
-    const gamepads = navigator.getGamepads();
-    for (let i = 0; i < gamepads.length; i++) {
-      const gp = gamepads[i];
-      if (gp && gp.connected) {
-        if (gp.axes[1] > 0.5 || (gp.buttons[13] && gp.buttons[13].pressed)) return true;
-      }
-    }
-    return false;
+    return this.gamepadCurrDirs.down;
   }
 
   postUpdate() {
@@ -289,14 +296,13 @@ export class Input {
     // Check gamepad action mapping (just pressed)
     let gpMatch = false;
     if (action === 'LEFT') {
-      // For axes, we approximate just pressed by checking current axis
-      gpMatch = this.isGamepadAxisLeft(); // Simplified or add edge detection if needed
+      gpMatch = this.gamepadCurrDirs.left && !this.gamepadPrevDirs.left;
     } else if (action === 'RIGHT') {
-      gpMatch = this.isGamepadAxisRight();
+      gpMatch = this.gamepadCurrDirs.right && !this.gamepadPrevDirs.right;
     } else if (action === 'UP') {
-      gpMatch = this.isGamepadAxisUp();
+      gpMatch = this.gamepadCurrDirs.up && !this.gamepadPrevDirs.up;
     } else if (action === 'DOWN') {
-      gpMatch = this.isGamepadAxisDown();
+      gpMatch = this.gamepadCurrDirs.down && !this.gamepadPrevDirs.down;
     } else {
       const btnIdx = (this.gamepadBindings as any)[action];
       if (btnIdx !== undefined) {

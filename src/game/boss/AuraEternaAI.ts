@@ -1,7 +1,17 @@
-import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
+import { GAME_WIDTH, GAME_HEIGHT, MAX_SOUL, POGO_BOUNCE } from '../constants';
 import { BossPhase } from './types';
 import { AudioManager } from '../../audio/AudioManager';
 import { Particle } from '../engine';
+import { BaseBoss } from './BaseBoss';
+import {
+  BossHudMetadata,
+  Rect,
+  formatBossPhaseTitle,
+  lineIntersectsRect,
+  rectsIntersect
+} from './BossShared';
+import { renderAuraEternaBoss } from './renderers/AuraEternaRenderer';
+import { DamageSystem } from '../damage/DamageSystem';
 import {
   AuraLightBurst,
   CelestialSpear,
@@ -22,7 +32,7 @@ interface Afterimage {
   scaleX: number;
 }
 
-interface MirrorClone {
+export interface MirrorClone {
   x: number;
   y: number;
   alpha: number;
@@ -34,21 +44,37 @@ interface MirrorClone {
 
 export type AuraCombatStance = 'AERIAL_SANCTUM' | 'DIVINE_PURSUER' | 'SOLAR_CALAMITY';
 
-export class AuraEternaAI {
+const AURA_PHASE_TITLES: Partial<Record<BossPhase, string>> = {
+  [BossPhase.PHASE_1]: 'Fase I • A Luz Divina',
+  [BossPhase.PHASE_2]: 'Fase II • O Vórtice Sagrado',
+  [BossPhase.DEFEATED]: 'A Luz Eterna Desvanece'
+};
+
+const AURA_DREAM_QUOTES = [
+  '...A Luz que transcende o tempo...',
+  '...Eterna vigília nos céus divinos...',
+  '...Harmonia imaculada entre Sol e Vazio...',
+  '...A alma resplandece na infinidade...'
+];
+
+export class AuraEternaAI extends BaseBoss {
+  readonly bossId = 'aura_eterna';
+
   // Coordinates & Dimensions
-  x: number = GAME_WIDTH / 2;
-  y: number = 210;
-  width: number = 88;
-  height: number = 135;
+  override x: number = GAME_WIDTH / 2;
+  override y: number = 210;
+  override width: number = 88;
+  override height: number = 135;
   facing: number = 1;
 
   // Boss Stats (2800 HP default, 3400 HP Atomic Mode)
-  health: number = 2800;
-  maxHealth: number = 2800;
-  phase: BossPhase = BossPhase.PHASE_1;
-  isDefeated: boolean = false;
-  invulnTimer: number = 0;
-  whiteFlashTimer: number = 0;
+  override health: number = 2800;
+  override maxHealth: number = 2800;
+  override phase: BossPhase = BossPhase.PHASE_1;
+  override isDefeated: boolean = false;
+  override invulnTimer: number = 0;
+  override whiteFlashTimer: number = 0;
+  private atomicEnabled: boolean = false;
 
   // Adaptive Combat Brain & Stance Machine
   stance: AuraCombatStance = 'AERIAL_SANCTUM';
@@ -59,12 +85,14 @@ export class AuraEternaAI {
   // State Machine & Timers
   currentAttack: string = 'IDLE';
   currentVariant: string = '';
-  stateTimer: number = 0;
-  attackCooldown: number = 0.35;
+  override stateTimer: number = 0;
+  attackCooldown: number = 0.65;
   attackTelegraphTimer: number = 0;
+  attackTelegraphMax: number = 0.54;
   isTelegraphing: boolean = false;
   plannedAttack: string = '';
   plannedVariant: string = '';
+  teleportOnHitCooldown: number = 0;
 
   // Scripted / Dynamic Combo Queue
   comboQueue: { attack: string; variant?: string }[] = [];
@@ -122,9 +150,9 @@ export class AuraEternaAI {
   recentDamageTimer: number = 0;
 
   // Teleportation States
-  isTeleporting: boolean = false;
+  override isTeleporting: boolean = false;
   teleportTimer: number = 0;
-  teleportAlpha: number = 1.0;
+  override teleportAlpha: number = 1.0;
   teleportTargetX: number = 0;
   teleportTargetY: number = 0;
   multiTeleportCount: number = 0;
@@ -165,15 +193,6 @@ export class AuraEternaAI {
   // Mirror Clones / Illusions
   mirrorClones: MirrorClone[] = [];
 
-  // Compatibility empty arrays for generic engine hooks
-  orbs: any[] = [];
-  beams: any[] = [];
-  radialSwords: any[] = [];
-  fallingSwords: any[] = [];
-  swordWalls: any[] = [];
-  wallsOfLight: any[] = [];
-  bigBeams: any[] = [];
-
   // Attack-Specific Movement Tracking
   diveStartX: number = 0;
   diveStartY: number = 0;
@@ -190,6 +209,7 @@ export class AuraEternaAI {
   particles: Particle[] = [];
 
   constructor() {
+    super();
     this.phase = BossPhase.PHASE_1;
     this.pickStance('AERIAL_SANCTUM');
   }
@@ -199,6 +219,26 @@ export class AuraEternaAI {
   }
   get vortex(): RadiantVortex | null {
     return this.vortices.find(v => v.active) || null;
+  }
+
+  override isAtomicMode(): boolean {
+    return this.atomicEnabled;
+  }
+
+  override getHudMetadata(): BossHudMetadata {
+    const baseTitle = this.isAscendedClimax && !this.isDefeated
+      ? 'Fase II • Clímax Ascendido'
+      : formatBossPhaseTitle(this.phase, AURA_PHASE_TITLES, 'Fase I • A Luz Divina');
+
+    return {
+      name: this.atomicEnabled ? 'Aura Eterna • Atômica' : 'Aura Eterna',
+      title: baseTitle,
+      theme: this.atomicEnabled ? 'atomic' : 'aura_eterna'
+    };
+  }
+
+  override getDreamDialogue(): string {
+    return AURA_DREAM_QUOTES[Math.floor(Math.random() * AURA_DREAM_QUOTES.length)];
   }
 
   takeDamage(amount: number): { died: boolean; staggered: boolean } {
@@ -214,7 +254,7 @@ export class AuraEternaAI {
     return this.processPhaseThresholds();
   }
 
-  processPhaseThresholds(): { died: boolean; staggered: boolean } {
+  override processPhaseThresholds(): { died: boolean; staggered: boolean } {
     if (this.health <= 0) {
       if (!this.isDefeated) {
         this.triggerDefeat();
@@ -222,7 +262,8 @@ export class AuraEternaAI {
       return { died: true, staggered: false };
     }
 
-    if (this.health <= 1680 && !this.hasTransitionedToPhase2 && !this.isPhase2Transition) {
+    const phase2Threshold = Math.round(this.maxHealth * 0.6);
+    if (this.health <= phase2Threshold && !this.hasTransitionedToPhase2 && !this.isPhase2Transition) {
       this.startPhase2Transition();
       return { died: false, staggered: true };
     }
@@ -230,12 +271,13 @@ export class AuraEternaAI {
     return { died: false, staggered: false };
   }
 
-  enableAtomic() {
+  override enableAtomic(): void {
+    this.atomicEnabled = true;
     this.maxHealth = 3400;
     this.health = 3400;
   }
 
-  getHitbox() {
+  override getHitbox(): Rect | null {
     if (this.isDefeated) return null;
     if (this.isTeleporting && this.teleportAlpha < 0.3) return null;
     return {
@@ -246,7 +288,7 @@ export class AuraEternaAI {
     };
   }
 
-  shatterCrystal(crystal: AuraCrystal, player?: any, engine?: any) {
+  shatterCrystal(crystal: AuraCrystal, _player?: any, engine?: any) {
     if (!crystal.active || crystal.shattered) return;
     const bolt = crystal.shatter();
     this.homingBolts.push(bolt);
@@ -262,12 +304,7 @@ export class AuraEternaAI {
     for (const c of this.crystals) {
       if (!c.active || c.shattered) continue;
       const chb = c.getHitbox();
-      if (chb && (
-        hitbox.x < chb.x + chb.w &&
-        hitbox.x + hitbox.w > chb.x &&
-        hitbox.y < chb.y + chb.h &&
-        hitbox.y + hitbox.h > chb.y
-      )) {
+      if (chb && rectsIntersect(hitbox, chb)) {
         this.shatterCrystal(c, player, engine);
         return true;
       }
@@ -276,50 +313,39 @@ export class AuraEternaAI {
   }
 
   getRandomCrystalPosition(): { x: number; y: number } {
-    // Generate reachable positions across the arena (platforms, jump height, double jump reach, dash zones)
-    // Main Floor is at Y ~ 545. Platforms are at Y: 400 (lower sides) and Y: 280 (upper center).
     const spawnPresets = [
-      // Left Platform lower (Platform 1: x: 160..340, y: 400) -> Crystal reachable hovering right above
       { x: 190 + Math.random() * 120, y: 310 + Math.random() * 35 },
-      // Right Platform lower (Platform 2: x: 720..900, y: 400) -> Crystal reachable hovering right above
       { x: 740 + Math.random() * 120, y: 310 + Math.random() * 35 },
-      // Left Platform upper (Platform 3: x: 340..530, y: 280) -> Crystal reachable hovering right above
       { x: 370 + Math.random() * 120, y: 190 + Math.random() * 35 },
-      // Right Platform upper (Platform 4: x: 530..720, y: 280) -> Crystal reachable hovering right above
       { x: 560 + Math.random() * 120, y: 190 + Math.random() * 35 },
-      // Mid-air Jump reach from center / lower platforms
       { x: 450 + Math.random() * 160, y: 320 + Math.random() * 50 },
-      // Left floor jump reach (easily hit by jumping or dash-jump from floor)
       { x: 220 + Math.random() * 160, y: 440 + Math.random() * 35 },
-      // Right floor jump reach (easily hit by jumping or dash-jump from floor)
       { x: 680 + Math.random() * 160, y: 440 + Math.random() * 35 },
-      // Center ground reach (hit with basic jump or up-slash)
       { x: 470 + Math.random() * 120, y: 430 + Math.random() * 40 }
     ];
     return spawnPresets[Math.floor(Math.random() * spawnPresets.length)];
   }
 
-  onTakeDamage(amount: number, engine?: any) {
+  override onTakeDamage(_amount: number, _engine?: any): void {
     if (this.whiteFlashTimer <= 0) this.whiteFlashTimer = 0.08;
 
-    // 40% chance to tactical teleport upon taking damage / sword strike (60% chance to stay in place)
-    // Never teleport if vulnerable (punish state) or during phase transition or already teleporting/diving
-    if (!this.isDefeated && !this.isVulnerable && !this.isPhase2Transition && !this.isTeleporting && !this.isDiving) {
-      if (Math.random() < 0.40) {
-        // High speed tactical repositioning without annoying the player
+    // Occasional tactical teleport on hit (with cooldown so combos feel rewarding instead of chasing spam)
+    if (!this.isDefeated && !this.isVulnerable && !this.isPhase2Transition && !this.isTeleporting && !this.isDiving && !this.isParryStance) {
+      if (this.teleportOnHitCooldown <= 0 && Math.random() < 0.16) {
+        this.teleportOnHitCooldown = 3.8;
         const flankX = this.x > GAME_WIDTH / 2 ? 260 + Math.random() * 120 : GAME_WIDTH - 380 + Math.random() * 120;
         const flankY = 150 + Math.random() * 90;
         this.startTeleport(flankX, flankY);
       }
     }
 
-    // Trigger Phase 2 at 60% HP (1680 HP)
-    if (this.health <= 1680 && !this.hasTransitionedToPhase2 && !this.isPhase2Transition) {
+    const phase2Threshold = Math.round(this.maxHealth * 0.6);
+    if (this.health <= phase2Threshold && !this.hasTransitionedToPhase2 && !this.isPhase2Transition) {
       this.startPhase2Transition();
     }
 
-    // Trigger Ascended Climax at 25% HP (700 HP)
-    if (this.health <= 700 && !this.isAscendedClimax && this.phase === BossPhase.PHASE_2) {
+    const climaxThreshold = Math.round(this.maxHealth * 0.25);
+    if (this.health <= climaxThreshold && !this.isAscendedClimax && this.phase === BossPhase.PHASE_2) {
       this.isAscendedClimax = true;
       AudioManager.playCustomSound('radiance_scream');
       this.comboQueue = [
@@ -339,7 +365,6 @@ export class AuraEternaAI {
     AudioManager.playCustomSound('parry');
     AudioManager.playCustomSound('laser');
 
-    // Teleport directly above the player and unleash a 6-javelin ring!
     const counterX = this.cachedPlayerX;
     const counterY = Math.max(140, this.cachedPlayerY - 180);
     this.startTeleport(counterX, counterY);
@@ -362,9 +387,15 @@ export class AuraEternaAI {
     this.stance = 'SOLAR_CALAMITY';
     AudioManager.playCustomSound('radiance_scream');
     AudioManager.playCustomSound('laser');
+    AudioManager.playPhaseMusic(BossPhase.PHASE_2);
+    // Dramatic golden burst marking the shift into Phase 2
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI * 2) / 12;
+      this.lightBursts.push(new AuraLightBurst(this.x, this.y, a, 520));
+    }
   }
 
-  triggerDefeat() {
+  override triggerDefeat(): void {
     this.isDefeated = true;
     this.phase = BossPhase.DEFEATED;
     this.health = 0;
@@ -397,55 +428,67 @@ export class AuraEternaAI {
       const stances: AuraCombatStance[] = isP2
         ? ['AERIAL_SANCTUM', 'DIVINE_PURSUER', 'SOLAR_CALAMITY']
         : ['AERIAL_SANCTUM', 'DIVINE_PURSUER'];
-      
+
       const available = stances.filter(s => s !== this.stance);
       this.stance = available[Math.floor(Math.random() * available.length)];
     }
 
     this.stanceTimer = 0;
     this.attacksInCurrentStance = 0;
-    this.stanceSwitchThreshold = 2 + Math.floor(Math.random() * 2); // 2 to 3 attacks per stance
+    this.stanceSwitchThreshold = 2 + Math.floor(Math.random() * 2);
   }
 
-  update(dt: number, playerX: number, playerY: number, playerVx: number = 0, playerVy: number = 0, arena?: any, engine?: any) {
+  override update(
+    dt: number,
+    playerX: number,
+    playerY: number,
+    playerVx: number = 0,
+    playerVy: number = 0,
+    arena?: any,
+    engine?: any
+  ): void {
     if (this.isDefeated) {
       this.updateDefeated(dt);
       return;
     }
 
-    // ------------------------------------------------------------------------
-    // Crystal Spawn Logic (Blue Crystal every 7.0s, Green Crystal every 10.0s)
-    // Spawns randomly throughout the arena at player-reachable heights
-    // ------------------------------------------------------------------------
     this.blueCrystalSpawnTimer += dt;
-    if (this.blueCrystalSpawnTimer >= 7.0) {
-      this.blueCrystalSpawnTimer -= 7.0;
-      const pos = this.getRandomCrystalPosition();
-      this.crystals.push(new AuraCrystal('blue', pos.x, pos.y));
-      AudioManager.playCustomSound('laser');
-      if (engine && engine.combatFx) {
-        engine.combatFx.spawnAlert(pos.x, pos.y - 30, '✦ CRISTAL AZUL (7s)', 'counter');
+    if (this.blueCrystalSpawnTimer >= 7.5) {
+      const hasBlue = this.crystals.some(c => c.type === 'blue');
+      if (!hasBlue) {
+        this.blueCrystalSpawnTimer = 0;
+        const pos = this.getRandomCrystalPosition();
+        this.crystals.push(new AuraCrystal('blue', pos.x, pos.y));
+        AudioManager.playCustomSound('laser');
+        if (engine && engine.combatFx) {
+          engine.combatFx.spawnAlert(pos.x, pos.y - 30, '✦ CRISTAL AZUL', 'counter');
+        }
+      } else {
+        this.blueCrystalSpawnTimer = 5.5;
       }
     }
 
     this.greenCrystalSpawnTimer += dt;
-    if (this.greenCrystalSpawnTimer >= 10.0) {
-      this.greenCrystalSpawnTimer -= 10.0;
-      const pos = this.getRandomCrystalPosition();
-      this.crystals.push(new AuraCrystal('green', pos.x, pos.y));
-      AudioManager.playCustomSound('focus_charge');
-      if (engine && engine.combatFx) {
-        engine.combatFx.spawnAlert(pos.x, pos.y - 30, '✦ CRISTAL VERDE (10s)', 'heal');
+    if (this.greenCrystalSpawnTimer >= 10.5) {
+      const hasGreen = this.crystals.some(c => c.type === 'green');
+      if (!hasGreen) {
+        this.greenCrystalSpawnTimer = 0;
+        const pos = this.getRandomCrystalPosition();
+        this.crystals.push(new AuraCrystal('green', pos.x, pos.y));
+        AudioManager.playCustomSound('focus_charge');
+        if (engine && engine.combatFx) {
+          engine.combatFx.spawnAlert(pos.x, pos.y - 30, '✦ CRISTAL VERDE', 'heal');
+        }
+      } else {
+        this.greenCrystalSpawnTimer = 8.0;
       }
     }
 
-    // Cache player telemetry
     this.cachedPlayerX = playerX;
     this.cachedPlayerY = playerY;
     this.cachedPlayerVx = playerVx;
     this.cachedPlayerVy = playerVy;
 
-    // 1. Tactical Player Analysis & Behavioral Adaptation
     const isGround = playerY >= GAME_HEIGHT - 95 || (Math.abs(playerVy) < 8 && playerY > 400);
     if (isGround) {
       this.playerGroundTime += dt;
@@ -475,7 +518,6 @@ export class AuraEternaAI {
 
     this.playerDistance = Math.hypot(playerX - this.x, playerY - this.y);
 
-    // Animation Clocks
     const animSpeed = this.isAscendedClimax ? 1.35 : 1.0;
     this.wingFlapTime += dt * 4.2 * animSpeed;
     this.wingBreathingTime += dt * 2.1 * animSpeed;
@@ -488,29 +530,27 @@ export class AuraEternaAI {
 
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.whiteFlashTimer > 0) this.whiteFlashTimer -= dt;
+    if (this.teleportOnHitCooldown > 0) this.teleportOnHitCooldown -= dt;
 
-    // Divine Parry / Counter Stance Timer
     if (this.isParryStance) {
       this.parryTimer -= dt;
       if (this.parryTimer <= 0) {
         this.isParryStance = false;
         this.currentAttack = 'IDLE';
-        this.attackCooldown = 0.25;
+        this.attackCooldown = 0.55;
       }
       this.updateProjectiles(dt, playerX, playerY, playerVx, playerVy, engine);
       return;
     }
 
-    // Vulnerable State Window
     if (this.isVulnerable) {
       this.vulnerableTimer -= dt;
       this.wingDroopAngle = Math.min(0.58, this.wingDroopAngle + dt * 2.2);
 
-      // Float gently downward toward nail striking range
       const targetVulnY = Math.min(310, GAME_HEIGHT - 260);
       this.y += (targetVulnY - this.y) * dt * 2.5;
 
-      if (Math.random() < 0.3) {
+      if (Math.random() < 0.3 && this.particles.length < 50) {
         this.particles.push(new Particle(
           this.x + (Math.random() - 0.5) * 50,
           this.y + 20,
@@ -523,7 +563,8 @@ export class AuraEternaAI {
       if (this.vulnerableTimer <= 0) {
         this.isVulnerable = false;
         this.currentAttack = 'IDLE';
-        this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 0.28 : 0.45;
+        const climaxMult = this.isAscendedClimax ? 0.85 : 1.0;
+        this.attackCooldown = (this.phase === BossPhase.PHASE_2 ? 0.52 : 0.72) * climaxMult;
         this.attacksSinceRest = 0;
       }
       this.updateProjectiles(dt, playerX, playerY, playerVx, playerVy, engine);
@@ -532,7 +573,6 @@ export class AuraEternaAI {
       this.wingDroopAngle = Math.max(0, this.wingDroopAngle - dt * 3.0);
     }
 
-    // Phase 2 Transition Cinematic
     if (this.isPhase2Transition) {
       this.phase2TransitionTimer -= dt;
       if (arena && typeof arena.setPhase2 === 'function') {
@@ -567,17 +607,14 @@ export class AuraEternaAI {
       }
     }
 
-    // Facing player (except during dive)
     if (!this.isDiving) {
       this.facing = playerX > this.x ? 1 : -1;
     }
 
-    // Dynamic flight & repositioning
     if (!this.isDiving && !this.isTeleporting && (this.currentAttack !== 'FINAL_RAY' || this.stateTimer < 0.6)) {
       this.updateFlight(dt, playerX, playerY);
     }
 
-    // Update Afterimages
     for (let i = this.afterimages.length - 1; i >= 0; i--) {
       this.afterimages[i].alpha -= dt * 2.6;
       if (this.afterimages[i].alpha <= 0) {
@@ -585,7 +622,6 @@ export class AuraEternaAI {
       }
     }
 
-    // Update Mirror Clones
     for (let i = this.mirrorClones.length - 1; i >= 0; i--) {
       const clone = this.mirrorClones[i];
       clone.timer -= dt;
@@ -595,14 +631,12 @@ export class AuraEternaAI {
       }
     }
 
-    // Update Teleportation
     if (this.isTeleporting) {
       this.updateTeleport(dt);
       this.updateProjectiles(dt, playerX, playerY, playerVx, playerVy, engine);
       return;
     }
 
-    // Update Telegraph Phase
     if (this.isTelegraphing) {
       this.attackTelegraphTimer -= dt;
       if (this.attackTelegraphTimer <= 0) {
@@ -613,11 +647,9 @@ export class AuraEternaAI {
       return;
     }
 
-    // Update Active Attack
     this.stateTimer += dt;
     this.executeCurrentAttack(dt, playerX, playerY);
 
-    // AI Decision Clock (When IDLE)
     if (this.currentAttack === 'IDLE') {
       this.attackCooldown -= dt;
       if (this.attackCooldown <= 0) {
@@ -625,7 +657,6 @@ export class AuraEternaAI {
       }
     }
 
-    // Update Projectiles
     this.updateProjectiles(dt, playerX, playerY, playerVx, playerVy, engine);
   }
 
@@ -637,7 +668,7 @@ export class AuraEternaAI {
     if (this.flightTimer >= this.flightRerollInterval || distToTarget < 50) {
       this.flightTimer = 0;
       this.flightRerollInterval = isP2 ? (1.3 + Math.random() * 0.9) : (1.8 + Math.random() * 1.0);
-      this.pickNewFlightAnchor(playerX, playerY);
+      this.pickNewFlightAnchor();
     }
 
     const targetYWithBob = this.flightTargetY + Math.sin(this.bodyBobTime * 2.2) * 22;
@@ -664,7 +695,7 @@ export class AuraEternaAI {
 
     this.bodyTilt = (this.vx / maxSpeed) * 0.16;
 
-    if (Math.abs(this.vx) > 130 && Math.random() < 0.35) {
+    if (Math.abs(this.vx) > 140 && Math.random() < 0.28 && this.afterimages.length < 10) {
       this.afterimages.push({
         x: this.x,
         y: this.y,
@@ -674,25 +705,22 @@ export class AuraEternaAI {
       });
     }
 
-    // Anti-camping / Anti-underneath check
     if (Math.abs(playerX - this.x) < 95 && playerY > this.y && playerY - this.y < 230) {
       this.underneathTimer += dt;
-      if (this.underneathTimer > 0.28) {
+      if (this.underneathTimer > 0.65) {
         this.underneathTimer = 0;
         this.flightTargetX = playerX > GAME_WIDTH / 2 ? 240 : GAME_WIDTH - 240;
         this.flightTargetY = 160;
-        this.vx = playerX > GAME_WIDTH / 2 ? -380 : 380;
+        this.vx = playerX > GAME_WIDTH / 2 ? -320 : 320;
         AudioManager.playCustomSound('dash');
-        for (let s = -1; s <= 1; s++) {
-          this.lightBursts.push(new AuraLightBurst(this.x + s * 25, this.y + 40, Math.PI / 2 + s * 0.18, 620));
-        }
+        // Reposition gracefully instead of firing zero-telegraph point-blank bursts
       }
     } else {
       this.underneathTimer = Math.max(0, this.underneathTimer - dt);
     }
   }
 
-  private pickNewFlightAnchor(playerX: number, playerY: number) {
+  private pickNewFlightAnchor() {
     const anchors = [
       { x: 260, y: 170 },
       { x: 240, y: 280 },
@@ -701,7 +729,7 @@ export class AuraEternaAI {
       { x: GAME_WIDTH / 2, y: 240 },
       { x: GAME_WIDTH - 440, y: 190 },
       { x: GAME_WIDTH - 240, y: 280 },
-      { x: GAME_WIDTH - 260, y: 170 },
+      { x: GAME_WIDTH - 260, y: 170 }
     ];
 
     const valid = anchors.filter(a => Math.hypot(a.x - this.x, a.y - this.y) > 150);
@@ -726,23 +754,16 @@ export class AuraEternaAI {
       this.x = this.teleportTargetX;
       this.y = this.teleportTargetY;
 
-      // Offensive shockwave ring
-      const ringMotes = this.phase === BossPhase.PHASE_2 ? 8 : 6;
-      for (let i = 0; i < ringMotes; i++) {
-        const angle = (i * Math.PI * 2) / ringMotes;
-        this.lightBursts.push(new AuraLightBurst(this.x, this.y, angle, this.phase === BossPhase.PHASE_2 ? 480 : 400));
-      }
-      AudioManager.playCustomSound('laser');
-
+      // No un-telegraphed projectile spam on reposition teleports; give readable recovery beat
       if (this.phase === BossPhase.PHASE_2 && this.multiTeleportCount > 0) {
         this.multiTeleportCount--;
         const nextX = Math.random() > 0.5 ? 240 + Math.random() * 200 : GAME_WIDTH - 440 + Math.random() * 200;
         const nextY = 150 + Math.random() * 180;
         this.startTeleport(nextX, nextY);
       } else {
-        this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 0.16 : 0.28;
+        this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 0.42 : 0.62;
         if (this.comboQueue.length > 0) {
-          this.attackCooldown = 0.10;
+          this.attackCooldown = 0.28;
         }
       }
     }
@@ -765,148 +786,115 @@ export class AuraEternaAI {
     });
   }
 
-  // ==========================================================================
-  // ADAPTIVE DECISION ENGINE & NON-REPETITIVE COMBO WEAVER
-  // ==========================================================================
   private chooseNextAction(playerX: number, playerY: number) {
     const isP2 = this.phase === BossPhase.PHASE_2;
 
-    // 1. Process active combo queue
     if (this.comboQueue.length > 0) {
       const next = this.comboQueue.shift()!;
-      this.startTelegraph(next.attack, next.variant || '', playerX, playerY);
+      this.startTelegraph(next.attack, next.variant || '');
       return;
     }
 
-    // 2. Check if it's time for an intentional Vulnerability / Punishment pause
     this.attacksSinceRest++;
     if (this.attacksSinceRest >= this.requiredAttacksBeforeRest) {
       this.attacksSinceRest = 0;
-      this.requiredAttacksBeforeRest = 3 + Math.floor(Math.random() * 2);
-      this.enterVulnerableState(isP2 ? 1.3 : 1.8);
+      this.requiredAttacksBeforeRest = (isP2 ? 5 : 3) + Math.floor(Math.random() * 2);
+      const restDuration = this.isAscendedClimax ? 0.85 : isP2 ? 1.15 : 1.60;
+      this.enterVulnerableState(restDuration);
       return;
     }
 
-    // 3. Stance Management (Evolve combat personality dynamically)
     this.attacksInCurrentStance++;
     if (this.attacksInCurrentStance >= this.stanceSwitchThreshold) {
       this.pickStance();
     }
 
-    // 4. Decide between a Single Tactical Move or a Dynamic Combo
-    const shouldCombo = Math.random() < (isP2 ? 0.65 : 0.45);
-
+    const comboChance = this.isAscendedClimax ? 0.78 : isP2 ? 0.65 : 0.40;
+    const shouldCombo = Math.random() < comboChance;
     if (shouldCombo) {
       this.generateDynamicCombo(playerX, playerY);
     } else {
-      const { attack, variant } = this.selectNonRepetitiveAttack(playerX, playerY);
-      this.startTelegraph(attack, variant, playerX, playerY);
+      const { attack, variant } = this.selectNonRepetitiveAttack();
+      this.startTelegraph(attack, variant);
     }
   }
 
   private generateDynamicCombo(playerX: number, playerY: number) {
     const isP2 = this.phase === BossPhase.PHASE_2;
 
-    // Context-aware dynamic combo sequences based on live battlefield analysis
     if (this.playerAirTime > 1.2) {
-      // Player is airborne: intercept with predictive needles + cascading spears
-      this.comboQueue = [
-        { attack: 'CELESTIAL_SPEARS', variant: 'SPEAR_CASCADE_WAVE' }
-      ];
-      this.startTelegraph('LIGHT_BURSTS', 'BURST_PREDICTIVE_STREAM', playerX, playerY);
+      this.comboQueue = [{ attack: 'CELESTIAL_SPEARS', variant: 'SPEAR_CASCADE_WAVE' }];
+      this.startTelegraph('LIGHT_BURSTS', 'BURST_PREDICTIVE_STREAM');
     } else if (this.playerGroundTime > 1.8) {
-      // Player is staying on ground: drop pincer spears + shockwave dive
-      this.comboQueue = [
-        { attack: 'WING_DIVE', variant: 'DIVE_DIRECT_SHOCKWAVE' }
-      ];
-      this.startTelegraph('CELESTIAL_SPEARS', 'SPEAR_PINCER_WALL', playerX, playerY);
+      this.comboQueue = [{ attack: 'WING_DIVE', variant: 'DIVE_DIRECT_SHOCKWAVE' }];
+      this.startTelegraph('CELESTIAL_SPEARS', 'SPEAR_PINCER_WALL');
     } else if (this.playerStillTime > 1.2) {
-      // Player is camping: trigger sinusoidal rain + sweeping ray
       if (isP2) {
-        this.comboQueue = [
-          { attack: 'FINAL_RAY', variant: 'SWEEPING_SOLAR_BEAM' }
-        ];
-        this.startTelegraph('LIGHT_RAIN', 'RAIN_SINE_CURTAIN', playerX, playerY);
+        this.comboQueue = [{ attack: 'FINAL_RAY', variant: 'SWEEPING_SOLAR_BEAM' }];
+        this.startTelegraph('LIGHT_RAIN', 'RAIN_SINE_CURTAIN');
       } else {
-        this.comboQueue = [
-          { attack: 'LIGHT_BURSTS', variant: 'BURST_SPIRAL_FLOWER' }
-        ];
-        this.startTelegraph('LIGHT_RAIN', 'RAIN_SINE_CURTAIN', playerX, playerY);
+        this.comboQueue = [{ attack: 'LIGHT_BURSTS', variant: 'BURST_SPIRAL_FLOWER' }];
+        this.startTelegraph('LIGHT_RAIN', 'RAIN_SINE_CURTAIN');
       }
     } else if (this.stance === 'DIVINE_PURSUER') {
-      // Aggressive pursuit combo: Teleport feint -> Zigzag dive -> Counter ring
-      this.comboQueue = [
-        { attack: 'WING_DIVE', variant: 'DIVE_ZIGZAG_FALCON' }
-      ];
-      this.startTelegraph('TELEPORT', 'TELEPORT_FEINT_STRIKE', playerX, playerY);
+      this.comboQueue = [{ attack: 'WING_DIVE', variant: 'DIVE_ZIGZAG_FALCON' }];
+      this.startTelegraph('TELEPORT', 'TELEPORT_FEINT_STRIKE');
     } else if (this.stance === 'SOLAR_CALAMITY' && isP2) {
-      // Calamity combo: Twin vortices -> Sweeping beam -> Starburst
       this.comboQueue = [
         { attack: 'FINAL_RAY', variant: 'SWEEPING_SOLAR_BEAM' },
         { attack: 'CELESTIAL_SPEARS', variant: 'SPEAR_STARBURST' }
       ];
-      this.startTelegraph('RADIANT_VORTEX', 'VORTEX_TWIN_BINARY', playerX, playerY);
+      this.startTelegraph('RADIANT_VORTEX', 'VORTEX_TWIN_BINARY');
     } else {
-      // Standard harmonic 2-step combo
-      const moveA = this.selectNonRepetitiveAttack(playerX, playerY);
-      const moveB = this.selectNonRepetitiveAttack(playerX, playerY, [moveA.attack]);
+      const moveA = this.selectNonRepetitiveAttack();
+      const moveB = this.selectNonRepetitiveAttack([moveA.attack]);
       this.comboQueue = [{ attack: moveB.attack, variant: moveB.variant }];
-      this.startTelegraph(moveA.attack, moveA.variant, playerX, playerY);
+      this.startTelegraph(moveA.attack, moveA.variant);
     }
+    void playerX;
+    void playerY;
   }
 
-  private selectNonRepetitiveAttack(playerX: number, playerY: number, excludeAttacks: string[] = []): { attack: string; variant: string } {
+  private selectNonRepetitiveAttack(excludeAttacks: string[] = []): { attack: string; variant: string } {
     const isP2 = this.phase === BossPhase.PHASE_2;
 
-    // Full catalog of distinct attack types & variations
     const attackCatalog: { attack: string; variant: string; p2Only?: boolean; stanceWeight: Record<AuraCombatStance, number> }[] = [
-      // 1. Light Bursts (Rajadas de Luz)
       { attack: 'LIGHT_BURSTS', variant: 'BURST_PREDICTIVE_STREAM', stanceWeight: { AERIAL_SANCTUM: 18, DIVINE_PURSUER: 12, SOLAR_CALAMITY: 14 } },
       { attack: 'LIGHT_BURSTS', variant: 'BURST_SPIRAL_FLOWER', stanceWeight: { AERIAL_SANCTUM: 20, DIVINE_PURSUER: 10, SOLAR_CALAMITY: 16 } },
       { attack: 'LIGHT_BURSTS', variant: 'BURST_CROSS_MATRIX', stanceWeight: { AERIAL_SANCTUM: 16, DIVINE_PURSUER: 8, SOLAR_CALAMITY: 14 } },
 
-      // 2. Celestial Spears (Lanças Celestiais)
       { attack: 'CELESTIAL_SPEARS', variant: 'SPEAR_CASCADE_WAVE', stanceWeight: { AERIAL_SANCTUM: 20, DIVINE_PURSUER: 10, SOLAR_CALAMITY: 18 } },
       { attack: 'CELESTIAL_SPEARS', variant: 'SPEAR_PINCER_WALL', stanceWeight: { AERIAL_SANCTUM: 18, DIVINE_PURSUER: 12, SOLAR_CALAMITY: 15 } },
       { attack: 'CELESTIAL_SPEARS', variant: 'SPEAR_STARBURST', stanceWeight: { AERIAL_SANCTUM: 14, DIVINE_PURSUER: 16, SOLAR_CALAMITY: 16 } },
 
-      // 3. Wing Dives (Golpe Alado)
       { attack: 'WING_DIVE', variant: 'DIVE_DIRECT_SHOCKWAVE', stanceWeight: { AERIAL_SANCTUM: 10, DIVINE_PURSUER: 22, SOLAR_CALAMITY: 12 } },
       { attack: 'WING_DIVE', variant: 'DIVE_ZIGZAG_FALCON', stanceWeight: { AERIAL_SANCTUM: 8, DIVINE_PURSUER: 24, SOLAR_CALAMITY: 14 } },
       { attack: 'WING_DIVE', variant: 'DIVE_FAKEOUT_TELEPORT', stanceWeight: { AERIAL_SANCTUM: 6, DIVINE_PURSUER: 20, SOLAR_CALAMITY: 10 } },
 
-      // 4. Light Rain (Chuva de Luz)
       { attack: 'LIGHT_RAIN', variant: 'RAIN_SINE_CURTAIN', stanceWeight: { AERIAL_SANCTUM: 20, DIVINE_PURSUER: 6, SOLAR_CALAMITY: 16 } },
       { attack: 'LIGHT_RAIN', variant: 'RAIN_HOMING_ORBS', stanceWeight: { AERIAL_SANCTUM: 16, DIVINE_PURSUER: 10, SOLAR_CALAMITY: 14 } },
 
-      // 5. Specters & Illusions (Espectros e Miragens)
       { attack: 'LIGHT_SPECTERS', variant: 'SPECTER_PHANTOM_DUO', stanceWeight: { AERIAL_SANCTUM: 14, DIVINE_PURSUER: 14, SOLAR_CALAMITY: 12 } },
       { attack: 'LIGHT_SPECTERS', variant: 'SPECTER_MIRROR_CLONES', stanceWeight: { AERIAL_SANCTUM: 16, DIVINE_PURSUER: 12, SOLAR_CALAMITY: 18 } },
 
-      // 6. Divine Parry Stance
       { attack: 'DIVINE_PARRY', variant: 'DIVINE_COUNTER_PARRY', stanceWeight: { AERIAL_SANCTUM: 6, DIVINE_PURSUER: 18, SOLAR_CALAMITY: 8 } },
 
-      // 7. Radiant Vortex (Vórtice Radiante - Phase 2)
-      { attack: 'RADIANT_VORTEX', variant: 'VORTEX_CENTRAL_SUPERNOVA', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 10, DIVINE_PURSUER: 10, SOLAR_CALAMITY: 22 } },
-      { attack: 'RADIANT_VORTEX', variant: 'VORTEX_TWIN_BINARY', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 8, DIVINE_PURSUER: 8, SOLAR_CALAMITY: 24 } },
+      { attack: 'RADIANT_VORTEX', variant: 'VORTEX_CENTRAL_SUPERNOVA', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 20, DIVINE_PURSUER: 16, SOLAR_CALAMITY: 32 } },
+      { attack: 'RADIANT_VORTEX', variant: 'VORTEX_TWIN_BINARY', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 18, DIVINE_PURSUER: 16, SOLAR_CALAMITY: 34 } },
 
-      // 8. Final Ray & Sweeping Laser (Raio Final e Varredura - Phase 2)
-      { attack: 'FINAL_RAY', variant: 'FINAL_RAY_PILLAR', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 10, DIVINE_PURSUER: 6, SOLAR_CALAMITY: 20 } },
-      { attack: 'FINAL_RAY', variant: 'SWEEPING_SOLAR_BEAM', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 12, DIVINE_PURSUER: 8, SOLAR_CALAMITY: 26 } }
+      { attack: 'FINAL_RAY', variant: 'FINAL_RAY_PILLAR', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 20, DIVINE_PURSUER: 14, SOLAR_CALAMITY: 30 } },
+      { attack: 'FINAL_RAY', variant: 'SWEEPING_SOLAR_BEAM', p2Only: true, stanceWeight: { AERIAL_SANCTUM: 22, DIVINE_PURSUER: 16, SOLAR_CALAMITY: 36 } }
     ];
 
-    // Filter available attacks based on Phase and Exclusions
     const candidates = attackCatalog.filter(item => {
       if (item.p2Only && !isP2) return false;
       if (excludeAttacks.includes(item.attack)) return false;
       return true;
     });
 
-    // Score and weigh each candidate based on stance, player behavior, and anti-repetition
     const scoredCandidates = candidates.map(item => {
       let score = item.stanceWeight[this.stance] || 10;
 
-      // Heavy anti-repetition penalty for recently used attacks & variants
       if (this.recentAttacks.includes(item.attack)) {
         const index = this.recentAttacks.indexOf(item.attack);
         score -= (this.recentAttacks.length - index) * 12;
@@ -915,7 +903,6 @@ export class AuraEternaAI {
         score -= 28;
       }
 
-      // Behavioral adaptation bonuses
       if (this.playerAirTime > 1.2 && (item.variant.includes('PREDICTIVE') || item.variant.includes('CASCADE'))) {
         score += 15;
       }
@@ -932,7 +919,6 @@ export class AuraEternaAI {
       return { item, score: Math.max(1, score) };
     });
 
-    // Weighted random selection among top scoring candidates
     scoredCandidates.sort((a, b) => b.score - a.score);
     const topChoices = scoredCandidates.slice(0, Math.min(4, scoredCandidates.length));
     const totalScore = topChoices.reduce((sum, c) => sum + c.score, 0);
@@ -947,7 +933,6 @@ export class AuraEternaAI {
       }
     }
 
-    // Update history tracker
     this.recentAttacks.push(chosen.attack);
     if (this.recentAttacks.length > 5) this.recentAttacks.shift();
 
@@ -957,11 +942,14 @@ export class AuraEternaAI {
     return { attack: chosen.attack, variant: chosen.variant };
   }
 
-  private startTelegraph(attack: string, variant: string, playerX: number, playerY: number) {
+  private startTelegraph(attack: string, variant: string) {
     this.isTelegraphing = true;
     this.plannedAttack = attack;
     this.plannedVariant = variant;
-    this.attackTelegraphTimer = this.phase === BossPhase.PHASE_2 ? 0.22 : 0.32;
+    const climaxScale = this.isAscendedClimax ? 0.82 : 1.0;
+    this.attackTelegraphMax = (this.phase === BossPhase.PHASE_2 ? 0.34 : 0.48) * climaxScale;
+    this.attackTelegraphTimer = this.attackTelegraphMax;
+    AudioManager.playBossTelegraph(this.phase === BossPhase.PHASE_2 ? 1.24 : 1.08);
   }
 
   private initiateAttack(attack: string, variant: string, playerX: number, playerY: number) {
@@ -978,7 +966,6 @@ export class AuraEternaAI {
       case 'CELESTIAL_SPEARS':
         AudioManager.playCustomSound('spell');
         if (variant === 'SPEAR_STARBURST') {
-          // Radial burst of 10 spears outward from chest
           const count = isP2 ? 10 : 8;
           for (let i = 0; i < count; i++) {
             const angle = (i * Math.PI * 2) / count;
@@ -1006,7 +993,7 @@ export class AuraEternaAI {
         this.isZigZagDive = variant === 'DIVE_ZIGZAG_FALCON';
         this.isFakeoutDive = variant === 'DIVE_FAKEOUT_TELEPORT';
         this.fakeoutTriggered = false;
-        this.diveChainRemaining = (this.isZigZagDive && isP2) ? 1 : 0;
+        this.diveChainRemaining = this.isZigZagDive && isP2 ? 1 : 0;
         AudioManager.playCustomSound('dive');
         break;
       }
@@ -1022,7 +1009,7 @@ export class AuraEternaAI {
         } else {
           this.spawnSpecters(isP2 ? 3 : 2);
         }
-        this.attackCooldown = isP2 ? 0.22 : 0.35;
+        this.attackCooldown = isP2 ? 0.48 : 0.68;
         this.currentAttack = 'IDLE';
         break;
 
@@ -1067,51 +1054,48 @@ export class AuraEternaAI {
     switch (this.currentAttack) {
       case 'LIGHT_BURSTS': {
         if (this.currentVariant === 'BURST_SPIRAL_FLOWER') {
-          // Sacred Fibonacci Spiral Burst
           const totalPetals = isP2 ? 14 : 10;
           const interval = 0.08;
           const petalIndex = Math.floor(this.stateTimer / interval);
           if (petalIndex < totalPetals && this.stateTimer % interval < dt) {
-            const spiralAngle = (petalIndex * 0.48) + (this.facing > 0 ? 0 : Math.PI);
+            const spiralAngle = petalIndex * 0.48 + (this.facing > 0 ? 0 : Math.PI);
             this.lightBursts.push(new AuraLightBurst(this.x, this.y, spiralAngle, isP2 ? 680 : 580));
             AudioManager.playCustomSound('nail_hit');
           }
-          if (this.stateTimer > totalPetals * interval + 0.2) {
+          if (this.stateTimer > totalPetals * interval + 0.16) {
             this.currentAttack = 'IDLE';
-            this.attackCooldown = isP2 ? 0.20 : 0.32;
+            this.attackCooldown = isP2 ? 0.34 : 0.58;
           }
         } else if (this.currentVariant === 'BURST_CROSS_MATRIX') {
-          // Dual Converging Diagonal Barrages
           const waves = isP2 ? 4 : 3;
-          const interval = 0.16;
+          const interval = 0.15;
           const waveIdx = Math.floor(this.stateTimer / interval);
           if (waveIdx < waves && this.stateTimer % interval < dt) {
-            this.lightBursts.push(new AuraLightBurst(120, 120, Math.PI / 4, 620));
-            this.lightBursts.push(new AuraLightBurst(GAME_WIDTH - 120, 120, (3 * Math.PI) / 4, 620));
+            this.lightBursts.push(new AuraLightBurst(120, 120, Math.PI / 4, isP2 ? 700 : 620));
+            this.lightBursts.push(new AuraLightBurst(GAME_WIDTH - 120, 120, (3 * Math.PI) / 4, isP2 ? 700 : 620));
             AudioManager.playCustomSound('laser');
           }
-          if (this.stateTimer > waves * interval + 0.2) {
+          if (this.stateTimer > waves * interval + 0.16) {
             this.currentAttack = 'IDLE';
-            this.attackCooldown = isP2 ? 0.22 : 0.35;
+            this.attackCooldown = isP2 ? 0.36 : 0.62;
           }
         } else {
-          // BURST_PREDICTIVE_STREAM: High velocity needle stream leading jump apex
-          const totalBursts = isP2 ? 12 : 8;
-          const interval = isP2 ? 0.07 : 0.10;
+          const totalBursts = isP2 ? 13 : 8;
+          const interval = isP2 ? 0.075 : 0.11;
           const index = Math.floor(this.stateTimer / interval);
 
           if (index < totalBursts && this.stateTimer % interval < dt) {
-            const leadX = this.cachedPlayerX + this.cachedPlayerVx * 0.22;
+            const leadX = this.cachedPlayerX + this.cachedPlayerVx * 0.25;
             const leadY = this.cachedPlayerY + Math.min(50, Math.max(-50, this.cachedPlayerVy * 0.15));
             const baseAngle = Math.atan2(leadY - this.y, leadX - this.x);
-            const spread = isP2 ? (index % 3 - 1) * 0.14 : (Math.random() - 0.5) * 0.12;
-            this.lightBursts.push(new AuraLightBurst(this.x, this.y, baseAngle + spread, isP2 ? 740 : 620));
+            const spread = isP2 ? ((index % 3) - 1) * 0.13 : (Math.random() - 0.5) * 0.12;
+            this.lightBursts.push(new AuraLightBurst(this.x, this.y, baseAngle + spread, isP2 ? 780 : 610));
             AudioManager.playCustomSound('nail_hit');
           }
 
-          if (this.stateTimer > totalBursts * interval + 0.2) {
+          if (this.stateTimer > totalBursts * interval + 0.16) {
             this.currentAttack = 'IDLE';
-            this.attackCooldown = isP2 ? 0.20 : 0.32;
+            this.attackCooldown = isP2 ? 0.34 : 0.58;
           }
         }
         break;
@@ -1119,7 +1103,6 @@ export class AuraEternaAI {
 
       case 'CELESTIAL_SPEARS': {
         if (this.currentVariant === 'SPEAR_CASCADE_WAVE') {
-          // Cascading Wave of Spears across screen with a surfable moving gap
           const spearCount = isP2 ? 8 : 6;
           const interval = 0.11;
           const spearIndex = Math.floor(this.stateTimer / interval);
@@ -1135,12 +1118,11 @@ export class AuraEternaAI {
 
           if (this.stateTimer > spearCount * interval + 0.3) {
             this.currentAttack = 'IDLE';
-            this.attackCooldown = isP2 ? 0.22 : 0.35;
+            this.attackCooldown = isP2 ? 0.50 : 0.72;
           }
         } else if (this.currentVariant === 'SPEAR_PINCER_WALL') {
-          // Pincer spears closing in from both flanks, leaving center safe
           const pairs = isP2 ? 4 : 3;
-          const interval = 0.14;
+          const interval = 0.16;
           const pairIdx = Math.floor(this.stateTimer / interval);
 
           if (pairIdx < pairs && this.stateTimer % interval < dt) {
@@ -1151,12 +1133,11 @@ export class AuraEternaAI {
 
           if (this.stateTimer > pairs * interval + 0.3) {
             this.currentAttack = 'IDLE';
-            this.attackCooldown = isP2 ? 0.22 : 0.35;
+            this.attackCooldown = isP2 ? 0.52 : 0.74;
           }
         } else {
-          // Default lane distribution
           const spearCount = isP2 ? 6 : 4;
-          const interval = 0.13;
+          const interval = 0.15;
           const idx = Math.floor(this.stateTimer / interval);
           if (idx < spearCount && this.stateTimer % interval < dt) {
             const spawnX = 140 + idx * ((GAME_WIDTH - 280) / (spearCount - 1)) + (Math.random() - 0.5) * 30;
@@ -1164,14 +1145,13 @@ export class AuraEternaAI {
           }
           if (this.stateTimer > spearCount * interval + 0.3) {
             this.currentAttack = 'IDLE';
-            this.attackCooldown = isP2 ? 0.22 : 0.35;
+            this.attackCooldown = isP2 ? 0.50 : 0.72;
           }
         }
         break;
       }
 
       case 'WING_DIVE': {
-        // Fakeout Dive: blinks midway through dive to catch player off guard
         if (this.isFakeoutDive && !this.fakeoutTriggered && this.diveProgress >= 0.45) {
           this.fakeoutTriggered = true;
           const surpriseX = playerX + (this.facing > 0 ? -160 : 160);
@@ -1193,7 +1173,6 @@ export class AuraEternaAI {
           this.isDiving = false;
           AudioManager.playCustomSound('impact');
 
-          // DIVE_DIRECT_SHOCKWAVE: sends floor shockwaves across the platform
           this.lightBursts.push(new AuraLightBurst(this.x, this.y, 0, 520));
           this.lightBursts.push(new AuraLightBurst(this.x, this.y, Math.PI, 520));
 
@@ -1204,7 +1183,7 @@ export class AuraEternaAI {
             this.comboQueue = [{ attack: 'WING_DIVE', variant: 'DIVE_DIRECT_SHOCKWAVE' }];
           } else {
             this.currentAttack = 'IDLE';
-            this.attackCooldown = isP2 ? 0.22 : 0.38;
+            this.attackCooldown = isP2 ? 0.54 : 0.78;
           }
         }
         break;
@@ -1212,7 +1191,7 @@ export class AuraEternaAI {
 
       case 'LIGHT_RAIN': {
         const rainDuration = isP2 ? 2.2 : 1.7;
-        const spawnRate = isP2 ? 0.08 : 0.14;
+        const spawnRate = isP2 ? 0.12 : 0.19;
 
         if (this.stateTimer % spawnRate < dt) {
           const rx = Math.random() * (GAME_WIDTH - 200) + 100;
@@ -1221,34 +1200,38 @@ export class AuraEternaAI {
 
         if (this.stateTimer > rainDuration) {
           this.currentAttack = 'IDLE';
-          this.attackCooldown = isP2 ? 0.22 : 0.35;
+          this.attackCooldown = isP2 ? 0.52 : 0.74;
         }
         break;
       }
 
       case 'RADIANT_VORTEX': {
-        if (this.stateTimer > 2.8 && this.vortices.length > 0 && !this.vortices[0].hasFiredSpears) {
-          this.vortices[0].hasFiredSpears = true;
+        if (this.stateTimer > 2.6 && this.vortices.length > 0 && !this.vortices[0].hasFiredSpears) {
           AudioManager.playCustomSound('laser');
-          const ringCount = 18;
-          for (let i = 0; i < ringCount; i++) {
-            const angle = (i * Math.PI * 2) / ringCount;
-            this.lightBursts.push(new AuraLightBurst(this.vortices[0].x, this.vortices[0].y, angle, 500));
+          const ringCount = this.isAscendedClimax ? 18 : 14;
+          for (let vIdx = 0; vIdx < this.vortices.length; vIdx++) {
+            const v = this.vortices[vIdx];
+            v.hasFiredSpears = true;
+            for (let i = 0; i < ringCount; i++) {
+              const angle = (i * Math.PI * 2) / ringCount;
+              this.lightBursts.push(new AuraLightBurst(v.x, v.y, angle, 500));
+            }
           }
         }
 
-        if (this.stateTimer > 3.6) {
+        if (this.stateTimer > 3.3) {
           this.currentAttack = 'IDLE';
-          this.attackCooldown = 0.32;
+          this.attackCooldown = this.isAscendedClimax ? 0.48 : 0.65;
         }
         break;
       }
 
       case 'FINAL_RAY': {
         this.archBackProgress = Math.min(1.0, this.archBackProgress + dt * 2.8);
-        if (this.stateTimer > 3.2) {
+        if (this.stateTimer > 3.1) {
           this.currentAttack = 'IDLE';
-          this.enterVulnerableState(isP2 ? 1.4 : 2.0);
+          const rayRest = this.isAscendedClimax ? 0.9 : isP2 ? 1.15 : 1.55;
+          this.enterVulnerableState(rayRest);
         }
         break;
       }
@@ -1300,7 +1283,6 @@ export class AuraEternaAI {
       }
     ];
 
-    // Fire dual auxiliary bursts from mirror copies!
     for (let i = 0; i < 6; i++) {
       const angleA = (i * Math.PI * 2) / 6;
       this.lightBursts.push(new AuraLightBurst(this.x - 220, this.y - 30, angleA, 420));
@@ -1308,22 +1290,30 @@ export class AuraEternaAI {
     }
   }
 
-  private updateProjectiles(dt: number, playerX: number, playerY: number, playerVx: number, playerVy: number, engine?: any) {
-    // Update Arena Floating Crystals
+  private updateProjectiles(
+    dt: number,
+    playerX: number,
+    playerY: number,
+    playerVx: number,
+    playerVy: number,
+    engine?: any
+  ) {
     for (let i = this.crystals.length - 1; i >= 0; i--) {
       if (!this.crystals[i].update(dt)) {
         this.crystals.splice(i, 1);
       }
     }
 
-    // Update Homing Crystal Bolts
-    const playerRef = (engine && engine.player) ? engine.player : { x: playerX, y: playerY, w: 32, h: 42, health: 9, maxHealth: 9 };
+    const playerRef = engine && engine.player ? engine.player : { x: playerX, y: playerY, w: 32, h: 42, health: 9, maxHealth: 9 };
     for (let i = this.homingBolts.length - 1; i >= 0; i--) {
       if (!this.homingBolts[i].update(dt, this, playerRef, engine)) {
         this.homingBolts.splice(i, 1);
       }
     }
 
+    if (this.lightBursts.length > 36) {
+      this.lightBursts.splice(0, this.lightBursts.length - 36);
+    }
     for (let i = this.lightBursts.length - 1; i >= 0; i--) {
       if (!this.lightBursts[i].update(dt)) this.lightBursts.splice(i, 1);
     }
@@ -1346,6 +1336,13 @@ export class AuraEternaAI {
     }
     for (let i = this.finalRays.length - 1; i >= 0; i--) {
       if (!this.finalRays[i].update(dt)) this.finalRays.splice(i, 1);
+    }
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+      if (p.life <= 0) this.particles.splice(i, 1);
     }
   }
 
@@ -1428,443 +1425,319 @@ export class AuraEternaAI {
     }
   }
 
-  draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
-    // 1. Draw Environmental Projectiles & Hazards First
-    this.vortices.forEach(v => v.draw(ctx, camY));
-    this.finalRays.forEach(r => r.draw(ctx, camY));
-    this.wingDiveTrails.forEach(t => t.draw(ctx, camY));
-    this.celestialSpears.forEach(s => s.draw(ctx, camY));
-    this.lightSpheres.forEach(sp => sp.draw(ctx, camY));
-    this.lightBursts.forEach(b => b.draw(ctx, camY));
-    this.lightSpecters.forEach(sp => sp.draw(ctx, camY));
-    this.homingBolts.forEach(hb => hb.draw(ctx, camY));
-    this.crystals.forEach(c => c.draw(ctx, camY));
+  override checkCursorSlicing(
+    prevX: number,
+    prevY: number,
+    curX: number,
+    curY: number,
+    isLeftJustPressed: boolean,
+    isLeftDown: boolean,
+    engine: any
+  ): boolean {
+    let sliced = false;
+    const mouseDist = Math.hypot(curX - prevX, curY - prevY);
 
-    // Draw Mirror Clones
-    for (const clone of this.mirrorClones) {
-      this.drawBossBody(ctx, clone.x, clone.y - camY, clone.alpha * 0.5, true, clone.facing);
-    }
+    // 1. Direct cursor slicing on Light Specters
+    for (const specter of this.lightSpecters) {
+      if (specter.active && !specter.destroyed) {
+        const sRect: Rect = {
+          x: specter.x - specter.radius,
+          y: specter.y - specter.radius,
+          w: specter.radius * 2,
+          h: specter.radius * 2
+        };
+        const lineCrossed = lineIntersectsRect(prevX, prevY, curX, curY, sRect);
+        const isInside = curX >= sRect.x && curX <= sRect.x + sRect.w && curY >= sRect.y && curY <= sRect.y + sRect.h;
 
-    // Draw Defeat Shards
-    if (this.defeatFragments.length > 0) {
-      ctx.save();
-      for (const frag of this.defeatFragments) {
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, Math.min(1, frag.alpha));
-        ctx.translate(frag.x, frag.y - camY);
-        ctx.rotate(frag.rot);
-
-        ctx.fillStyle = '#ffffff';
-        ctx.shadowColor = '#fbbf24';
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.moveTo(0, -frag.size);
-        ctx.lineTo(frag.size * 0.6, 0);
-        ctx.lineTo(0, frag.size);
-        ctx.lineTo(-frag.size * 0.6, 0);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      }
-      ctx.restore();
-    }
-
-    if (this.teleportAlpha <= 0) return;
-
-    const drawY = this.y - camY;
-    const isP2 = this.phase === BossPhase.PHASE_2;
-
-    ctx.save();
-    ctx.globalAlpha = this.teleportAlpha;
-
-    // Draw Afterimages
-    for (const ai of this.afterimages) {
-      this.drawBossBody(ctx, ai.x, ai.y - camY, ai.alpha * 0.35, isP2, ai.scaleX);
-    }
-
-    // Divine Parry Golden Shield Aura
-    if (this.isParryStance) {
-      ctx.save();
-      ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 3;
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 15;
-      ctx.beginPath();
-      ctx.arc(this.x, drawY, 68 + Math.sin(this.stateTimer * 20) * 4, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Draw Main Boss Figure
-    this.drawBossBody(ctx, this.x, drawY, 1.0, isP2, this.facing);
-
-    ctx.restore();
-  }
-
-  private drawBossBody(
-    ctx: CanvasRenderingContext2D,
-    bx: number,
-    by: number,
-    alpha: number,
-    isP2: boolean,
-    scaleX: number
-  ) {
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(bx, by);
-
-    if (this.archBackProgress > 0) {
-      ctx.rotate(-0.25 * this.archBackProgress * scaleX);
-    } else if (this.isDiving) {
-      ctx.rotate(this.diveAngle + (scaleX < 0 ? Math.PI : 0));
-    } else if (Math.abs(this.bodyTilt) > 0.005) {
-      ctx.rotate(this.bodyTilt * scaleX);
-    }
-
-    ctx.scale(scaleX, 1);
-
-    const isFlash = this.whiteFlashTimer > 0;
-
-    // 1. Ornate Solar Halo & Orbiting Sacred Diamonds
-    this.drawSolarMandalaHalo(ctx, isP2);
-
-    // 2. Orbiting Sacred Diamonds
-    this.drawOrbitingDiamonds(ctx, isP2);
-
-    // 3. 6 Majestic Crystalline Feather-Blade Wings
-    this.drawDivineAngelicWings(ctx, isP2, isFlash);
-
-    // 4. Void Silk Robe & Flowing Tattered Ribbons
-    this.drawVoidSilkRobes(ctx, isP2, isFlash);
-
-    // 5. Radiant Chest Heart Gem & Golden Gorget Collar
-    this.drawRadiantChestCore(ctx, isP2, isFlash);
-
-    // 6. Sacred Horned Vessel Mask with Triple Crown Spike
-    this.drawSacredTripleHornMask(ctx, isP2, isFlash);
-
-    ctx.restore();
-  }
-
-  private drawSolarMandalaHalo(ctx: CanvasRenderingContext2D, isP2: boolean) {
-    ctx.save();
-    ctx.translate(0, -36);
-
-    const haloR = isP2 ? (this.isAscendedClimax ? 96 : 88) : 74;
-
-    ctx.save();
-    ctx.rotate(this.haloRotation);
-
-    for (let i = 0; i < 16; i++) {
-      const angle = (i * Math.PI) / 8;
-      const isMajor = i % 2 === 0;
-      const inner = haloR * 0.76;
-      const outer = haloR + (isMajor ? (this.isAscendedClimax ? 44 : 36) : 18);
-
-      ctx.strokeStyle = isMajor ? (isP2 ? '#fbbf24' : '#fef08a') : 'rgba(255, 255, 255, 0.7)';
-      ctx.lineWidth = isMajor ? 3.5 : 1.8;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(angle) * inner, Math.sin(angle) * inner);
-      ctx.lineTo(Math.cos(angle) * outer, Math.sin(angle) * outer);
-      ctx.stroke();
-
-      if (isMajor) {
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(Math.cos(angle) * outer, Math.sin(angle) * outer, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    ctx.strokeStyle = isP2 ? 'rgba(251, 191, 36, 0.9)' : 'rgba(254, 240, 138, 0.75)';
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, haloR, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.restore();
-
-    ctx.save();
-    ctx.rotate(this.haloCounterRotation);
-
-    ctx.strokeStyle = isP2 ? 'rgba(217, 70, 239, 0.55)' : 'rgba(251, 191, 36, 0.45)';
-    ctx.lineWidth = 2.0;
-    ctx.beginPath();
-    ctx.arc(0, 0, haloR * 0.68, 0, Math.PI * 2);
-    ctx.stroke();
-
-    for (let j = 0; j < 12; j++) {
-      const a = (j * Math.PI * 2) / 12;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * (haloR * 0.62), Math.sin(a) * (haloR * 0.62));
-      ctx.lineTo(Math.cos(a) * (haloR * 0.72), Math.sin(a) * (haloR * 0.72));
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    if (isP2) {
-      ctx.fillStyle = 'rgba(192, 132, 252, 0.22)';
-      ctx.beginPath();
-      ctx.arc(0, 0, haloR * 0.55, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.restore();
-  }
-
-  private drawOrbitingDiamonds(ctx: CanvasRenderingContext2D, isP2: boolean) {
-    ctx.save();
-    const count = isP2 ? (this.isAscendedClimax ? 8 : 6) : 4;
-    const orbitR = this.isAscendedClimax ? 112 : 100;
-
-    for (let i = 0; i < count; i++) {
-      const angle = this.orbitDiamondsAngle + (i * Math.PI * 2) / count;
-      const dx = Math.cos(angle) * orbitR;
-      const dy = Math.sin(angle) * (orbitR * 0.42) - 22;
-
-      ctx.save();
-      ctx.translate(dx, dy);
-      ctx.rotate(angle + Math.PI / 4);
-
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.moveTo(0, -10);
-      ctx.lineTo(6, 0);
-      ctx.lineTo(0, 10);
-      ctx.lineTo(-6, 0);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = isP2 ? '#f59e0b' : '#fef08a';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
-  private drawDivineAngelicWings(ctx: CanvasRenderingContext2D, isP2: boolean, isFlash: boolean) {
-    ctx.save();
-
-    const droop = this.wingDroopAngle + (this.isDefeated ? 0.75 : 0);
-    const baseFlap = this.isVulnerable || this.isDefeated ? 0 : Math.sin(this.wingFlapTime) * 0.22;
-    const breathe = this.isVulnerable || this.isDefeated ? 0 : Math.sin(this.wingBreathingTime) * 0.08;
-
-    const wingLayers = [
-      { angle: -0.9 + baseFlap + breathe + droop * 0.85, length: 125, width: 32, spread: 0.15 },
-      { angle: -0.48 + baseFlap * 0.8 + droop * 0.95, length: 105, width: 28, spread: 0.12 },
-      { angle: -0.06 + baseFlap * 0.6 - breathe + droop * 1.1, length: 85, width: 22, spread: 0.1 }
-    ];
-
-    if (this.isDiving) {
-      wingLayers[0].angle = -0.2;
-      wingLayers[1].angle = -0.05;
-      wingLayers[2].angle = 0.1;
-    }
-
-    for (let side = -1; side <= 1; side += 2) {
-      for (let wIdx = 0; wIdx < wingLayers.length; wIdx++) {
-        const w = wingLayers[wIdx];
-        ctx.save();
-        ctx.translate(side * 14, -18 + wIdx * 6);
-        ctx.rotate(side * w.angle);
-
-        for (let f = 0; f < 4; f++) {
-          const fRatio = 1 - f * 0.16;
-          const fLen = w.length * fRatio;
-          const fWidth = w.width * (1 - f * 0.12);
-          const fAngle = side * (f * w.spread);
-
-          ctx.save();
-          ctx.rotate(fAngle);
-
-          const grad = ctx.createLinearGradient(0, 0, side * fLen, 0);
-          if (isFlash) {
-            grad.addColorStop(0, '#ffffff');
-            grad.addColorStop(1, '#ffffff');
-          } else if (isP2) {
-            grad.addColorStop(0, '#9333ea');
-            grad.addColorStop(0.35, '#d946ef');
-            grad.addColorStop(0.75, '#fbbf24');
-            grad.addColorStop(1, '#ffffff');
-          } else {
-            grad.addColorStop(0, '#7e22ce');
-            grad.addColorStop(0.4, '#c084fc');
-            grad.addColorStop(0.8, '#fde047');
-            grad.addColorStop(1, '#ffffff');
-          }
-
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.moveTo(0, 0);
-          ctx.quadraticCurveTo(side * (fLen * 0.45), -fWidth * 0.8, side * fLen, 0);
-          ctx.quadraticCurveTo(side * (fLen * 0.5), fWidth * 0.5, 0, 0);
-          ctx.closePath();
-          ctx.fill();
-
-          ctx.strokeStyle = isFlash ? '#ffffff' : (isP2 ? '#f59e0b' : '#eab308');
-          ctx.lineWidth = 2.2;
-          ctx.stroke();
-
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(0, 0);
-          ctx.lineTo(side * (fLen * 0.88), -1);
-          ctx.stroke();
-
-          ctx.restore();
+        if ((lineCrossed || isInside) && (mouseDist > 6 || isLeftJustPressed || isLeftDown)) {
+          specter.takeDamage(24);
+          AudioManager.playNailSlash();
+          AudioManager.playNailHit();
+          engine.spawnParticles(specter.x, specter.y, 16, '#fef08a', 'circle');
+          engine.spawnParticles(specter.x, specter.y, 8, '#ffffff', 'feather');
+          engine.combatFx.spawnDamageNumber(specter.x, specter.y - 20, 24, 'crit');
+          engine.player.soul = Math.min(MAX_SOUL, engine.player.soul + 8);
+          sliced = true;
+          break;
         }
-
-        ctx.restore();
       }
     }
-    ctx.restore();
-  }
 
-  private drawVoidSilkRobes(ctx: CanvasRenderingContext2D, isP2: boolean, isFlash: boolean) {
-    ctx.save();
-    const wind = Math.sin(this.clothWaveTime);
+    // 2. Direct cursor slicing on Mirror Clones
+    for (let i = this.mirrorClones.length - 1; i >= 0; i--) {
+      const clone = this.mirrorClones[i];
+      const cRect: Rect = { x: clone.x - 45, y: clone.y - 65, w: 90, h: 130 };
+      const lineCrossed = lineIntersectsRect(prevX, prevY, curX, curY, cRect);
+      const isInside = curX >= cRect.x && curX <= cRect.x + cRect.w && curY >= cRect.y && curY <= cRect.y + cRect.h;
 
-    ctx.fillStyle = isFlash ? '#ffffff' : '#070a12';
-    ctx.beginPath();
-    ctx.moveTo(-18, -12);
-    ctx.lineTo(18, -12);
-    ctx.lineTo(26, 42);
-    ctx.lineTo(18 + wind * 4, 82);
-    ctx.lineTo(9 + wind * 2, 50);
-    ctx.lineTo(0 + wind * 6, 94);
-    ctx.lineTo(-9 + wind * 2, 52);
-    ctx.lineTo(-18 + wind * 4, 80);
-    ctx.lineTo(-26, 42);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = isP2 ? '#a855f7' : '#6b21a8';
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(-14, 8);
-    ctx.lineTo(0, 32);
-    ctx.lineTo(14, 8);
-    ctx.stroke();
-
-    ctx.restore();
-  }
-
-  private drawRadiantChestCore(ctx: CanvasRenderingContext2D, isP2: boolean, isFlash: boolean) {
-    ctx.save();
-    ctx.translate(0, -6);
-
-    ctx.fillStyle = isFlash ? '#ffffff' : '#ca8a04';
-    ctx.beginPath();
-    ctx.moveTo(-16, -14);
-    ctx.lineTo(16, -14);
-    ctx.lineTo(11, 4);
-    ctx.lineTo(-11, 4);
-    ctx.closePath();
-    ctx.fill();
-
-    const pulse = 1 + Math.sin(this.heartPulseTime) * 0.18;
-    const r = (isP2 ? 9 : 7.5) * pulse;
-
-    ctx.fillStyle = isP2 ? 'rgba(217, 70, 239, 0.45)' : 'rgba(251, 191, 36, 0.45)';
-    ctx.beginPath();
-    ctx.arc(0, -4, r * 1.8, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(0, -4, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = isP2 ? '#fef08a' : '#facc15';
-    ctx.beginPath();
-    ctx.arc(0, -4, r * 0.6, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.restore();
-  }
-
-  private drawSacredTripleHornMask(ctx: CanvasRenderingContext2D, isP2: boolean, isFlash: boolean) {
-    ctx.save();
-    ctx.translate(0, -34);
-
-    ctx.fillStyle = isFlash ? '#ffffff' : '#f8fafc';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 19, 23, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 1. Central Crown Horn
-    ctx.fillStyle = isFlash ? '#ffffff' : '#e2e8f0';
-    ctx.beginPath();
-    ctx.moveTo(-6, -18);
-    ctx.lineTo(0, -46);
-    ctx.lineTo(6, -18);
-    ctx.closePath();
-    ctx.fill();
-
-    // 2. Left Curved Vessel Horn
-    ctx.beginPath();
-    ctx.moveTo(-12, -14);
-    ctx.quadraticCurveTo(-28, -38, -36, -72);
-    ctx.quadraticCurveTo(-18, -46, -5, -20);
-    ctx.closePath();
-    ctx.fill();
-
-    // 3. Right Curved Vessel Horn
-    ctx.beginPath();
-    ctx.moveTo(12, -14);
-    ctx.quadraticCurveTo(28, -38, 36, -72);
-    ctx.quadraticCurveTo(18, -46, 5, -20);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(-16, -26);
-    ctx.lineTo(-24, -48);
-    ctx.moveTo(16, -26);
-    ctx.lineTo(24, -48);
-    ctx.stroke();
-
-    if (isP2) {
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(0, -18);
-      ctx.lineTo(0, -10);
-      ctx.moveTo(-4, -14);
-      ctx.lineTo(4, -14);
-      ctx.stroke();
-
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(0, -14, 2, 0, Math.PI * 2);
-      ctx.fill();
+      if ((lineCrossed || isInside) && (mouseDist > 6 || isLeftJustPressed || isLeftDown)) {
+        this.mirrorClones.splice(i, 1);
+        AudioManager.playNailSlash();
+        AudioManager.playCustomSound('impact');
+        engine.spawnParticles(clone.x, clone.y, 25, '#fef08a', 'circle');
+        engine.spawnParticles(clone.x, clone.y, 15, '#ffffff', 'feather');
+        engine.combatFx.spawnAlert(clone.x, clone.y - 30, '✦ CLONE DISSIPADO!', 'counter');
+        engine.player.soul = Math.min(MAX_SOUL, engine.player.soul + 10);
+        sliced = true;
+        break;
+      }
     }
 
-    ctx.fillStyle = '#05070c';
-    ctx.beginPath();
-    ctx.ellipse(-7, 2, 4.2, 7.5, -0.22, 0, Math.PI * 2);
-    ctx.ellipse(7, 2, 4.2, 7.5, 0.22, 0, Math.PI * 2);
-    ctx.fill();
+    // 3. Direct cursor slicing on Arena Crystals
+    for (const crystal of this.crystals) {
+      if (crystal.active && !crystal.shattered) {
+        const chb = crystal.getHitbox();
+        if (chb) {
+          const lineCrossed = lineIntersectsRect(prevX, prevY, curX, curY, chb);
+          const isInside = curX >= chb.x && curX <= chb.x + chb.w && curY >= chb.y && curY <= chb.y + chb.h;
 
-    ctx.fillStyle = isP2 ? '#fef08a' : '#ffffff';
-    ctx.beginPath();
-    ctx.arc(-7, 2, 1.8, 0, Math.PI * 2);
-    ctx.arc(7, 2, 1.8, 0, Math.PI * 2);
-    ctx.fill();
+          if ((lineCrossed || isInside) && (mouseDist > 8 || isLeftJustPressed || isLeftDown)) {
+            this.shatterCrystal(crystal, engine.player, engine);
+            AudioManager.playNailSlash();
+            AudioManager.playNailHit();
+            engine.spawnParticles(crystal.x, crystal.y, 22, crystal.type === 'blue' ? '#38bdf8' : '#4ade80', 'circle');
+            engine.spawnParticles(crystal.x, crystal.y, 14, '#ffffff', 'feather');
+            engine.combatFx.spawnAlert(crystal.x, crystal.y - 25, 'CRISTAL CORTADO!', 'counter');
+            engine.player.soul = Math.min(MAX_SOUL, engine.player.soul + 10);
+            sliced = true;
+            break;
+          }
+        }
+      }
+    }
 
-    ctx.restore();
+    return sliced;
   }
 
-  destroy() {
+  override checkPlayerAttackCollisions(hb: any, engine: any): void {
+    if (!hb.active) return;
+
+    // 1. Light Specters
+    for (const specter of this.lightSpecters) {
+      if (specter.active && !specter.destroyed) {
+        const sRect: Rect = {
+          x: specter.x - specter.radius,
+          y: specter.y - specter.radius,
+          w: specter.radius * 2,
+          h: specter.radius * 2
+        };
+        if (rectsIntersect(hb, sRect)) {
+          const dmg = hb.damage > 0 ? hb.damage : 24;
+          specter.takeDamage(dmg);
+          AudioManager.playNailHit();
+          engine.spawnParticles(specter.x, specter.y, 16, '#fef08a', 'circle');
+          engine.combatFx.spawnDamageNumber(specter.x, specter.y - 20, dmg, 'normal');
+          if (hb.type === 'nail_down') {
+            engine.player.vy = POGO_BOUNCE;
+            engine.player.hasDoubleJump = true;
+            engine.player.canDash = true;
+            AudioManager.playPogo();
+          }
+          if (!hb.type.startsWith('spell') && !hb.type.includes('cursor')) {
+            engine.player.soul = Math.min(MAX_SOUL, engine.player.soul + 8);
+          }
+          if (hb.type === 'cursor_homing_missile' || hb.type === 'minion_fireball' || hb.type === 'grubberfly_beam') {
+            hb.destroyed = true;
+          }
+          break;
+        }
+      }
+    }
+
+    // 2. Mirror Clones
+    for (let i = this.mirrorClones.length - 1; i >= 0; i--) {
+      const clone = this.mirrorClones[i];
+      const cRect: Rect = { x: clone.x - 45, y: clone.y - 65, w: 90, h: 130 };
+      if (rectsIntersect(hb, cRect)) {
+        this.mirrorClones.splice(i, 1);
+        AudioManager.playNailHit();
+        AudioManager.playCustomSound('impact');
+        engine.spawnParticles(clone.x, clone.y, 25, '#fef08a', 'circle');
+        engine.spawnParticles(clone.x, clone.y, 15, '#ffffff', 'feather');
+        engine.combatFx.spawnAlert(clone.x, clone.y - 30, '✦ CLONE DISSIPADO!', 'counter');
+        if (!hb.type.startsWith('spell') && !hb.type.includes('cursor')) {
+          engine.player.soul = Math.min(MAX_SOUL, engine.player.soul + 10);
+        }
+        if (hb.type === 'cursor_homing_missile' || hb.type === 'minion_fireball' || hb.type === 'grubberfly_beam') {
+          hb.destroyed = true;
+        }
+        break;
+      }
+    }
+
+    // 3. Arena Crystals
+    for (const crystal of this.crystals) {
+      if (crystal.active && !crystal.shattered) {
+        const chb = crystal.getHitbox();
+        if (chb && rectsIntersect(hb, chb)) {
+          this.shatterCrystal(crystal, engine.player, engine);
+          AudioManager.playNailHit();
+          engine.spawnParticles(crystal.x, crystal.y, 24, crystal.type === 'blue' ? '#38bdf8' : '#4ade80', 'circle');
+          engine.spawnParticles(crystal.x, crystal.y, 14, '#ffffff', 'feather');
+          engine.combatFx.spawnAlert(
+            crystal.x,
+            crystal.y - 25,
+            crystal.type === 'blue' ? '✦ CRISTAL AZUL ATIVADO!' : '✦ CRISTAL VERDE ATIVADO!',
+            'counter'
+          );
+
+          if (hb.type === 'nail_down') {
+            engine.player.vy = POGO_BOUNCE;
+            engine.player.hasDoubleJump = true;
+            engine.player.canDash = true;
+            AudioManager.playPogo();
+          }
+          if (!hb.type.startsWith('spell') && !hb.type.includes('cursor')) {
+            engine.player.soul = Math.min(MAX_SOUL, engine.player.soul + 12);
+          }
+          if (hb.type === 'cursor_homing_missile' || hb.type === 'minion_fireball' || hb.type === 'grubberfly_beam') {
+            hb.destroyed = true;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  override checkPlayerHazardCollisions(engine: any, isShadeInvuln: boolean, dt: number): void {
+    const player = engine.player;
+    const mods = engine.modifiers;
+    const px = player.x + player.w / 2;
+    const py = player.y + player.h / 2;
+    const pr = 14;
+
+    // 0. Body Contact (Presença Radiante)
+    if (!this.isDefeated && rectsIntersect(player, {
+      x: this.x - this.width / 2,
+      y: this.y - this.height / 2,
+      w: this.width,
+      h: this.height
+    })) {
+      DamageSystem.applyDamageToPlayer(
+        player,
+        2,
+        'Aura Eterna - Presença Radiante',
+        player.x < this.x ? -280 : 280,
+        -220,
+        mods,
+        engine,
+        'boss_body'
+      );
+      engine.screenShake = 0.2;
+      engine.spawnParticles(px, py, 16, '#fef08a', 'circle');
+    }
+
+    // 1. Light Bursts
+    for (const burst of this.lightBursts) {
+      if (burst.checkCollision(px, py, pr)) {
+        burst.active = false;
+        if (!isShadeInvuln) {
+          DamageSystem.applyDamageToPlayer(player, 1, 'Aura Eterna - Rajada de Luz', burst.vx > 0 ? 250 : -250, -180, mods, engine, 'aura_burst');
+          engine.screenShake = 0.18;
+        }
+        break;
+      }
+    }
+
+    // 2. Celestial Spears
+    for (const spear of this.celestialSpears) {
+      if (spear.checkCollision(px, py, pr)) {
+        if (!isShadeInvuln) {
+          const dmg = spear.state === 'exploding' ? 2 : 1;
+          DamageSystem.applyDamageToPlayer(player, dmg, 'Aura Eterna - Lança Celestial', 0, -200, mods, engine, 'celestial_spear');
+          engine.screenShake = 0.22;
+        }
+        break;
+      }
+    }
+
+    // 3. Light Sphere Rain
+    for (const sphere of this.lightSpheres) {
+      if (sphere.checkCollision(px, py, pr)) {
+        sphere.active = false;
+        if (!isShadeInvuln) {
+          DamageSystem.applyDamageToPlayer(player, 1, 'Aura Eterna - Chuva de Luz', 0, -180, mods, engine, 'light_rain');
+          engine.screenShake = 0.2;
+        }
+        break;
+      }
+    }
+
+    // 4. Light Specters
+    for (const specter of this.lightSpecters) {
+      if (specter.checkCollision(px, py, pr)) {
+        if (!isShadeInvuln) {
+          DamageSystem.applyDamageToPlayer(player, 1, 'Aura Eterna - Espectro de Luz', specter.vx > 0 ? 200 : -200, -160, mods, engine, 'light_specter');
+          engine.screenShake = 0.18;
+        }
+        specter.triggerExplosion();
+        break;
+      }
+    }
+
+    // 5. Wing Dive Trails
+    for (const trail of this.wingDiveTrails) {
+      if (trail.checkCollision(px, py, pr)) {
+        if (!isShadeInvuln) {
+          DamageSystem.applyDamageToPlayer(player, 1, 'Aura Eterna - Rastro Alado', 0, -140, mods, engine, 'dive_trail');
+          engine.screenShake = 0.15;
+        }
+        break;
+      }
+    }
+
+    // 6. Wing Dive Direct Body Hit
+    if (this.isDiving && !isShadeInvuln) {
+      const hb = this.getHitbox();
+      if (hb && rectsIntersect(player, hb)) {
+        DamageSystem.applyDamageToPlayer(player, 2, 'Aura Eterna - Golpe Alado', this.facing * 350, -240, mods, engine, 'wing_dive');
+        engine.screenShake = 0.28;
+      }
+    }
+
+    // 7. Radiant Vortex Pull & Collision
+    if (this.isVortexActive && this.vortex) {
+      const v = this.vortex;
+      const vdx = v.x - px;
+      const vdy = v.y - py;
+      const vdist = Math.hypot(vdx, vdy);
+      if (vdist > 20 && vdist < 380 && !isShadeInvuln) {
+        const pullForce = (1 - vdist / 380) * 260 * dt;
+        player.x += (vdx / vdist) * pullForce;
+        player.y += (vdy / vdist) * pullForce * 0.5;
+      }
+      if (vdist < 45 && !isShadeInvuln) {
+        DamageSystem.applyDamageToPlayer(player, 2, 'Aura Eterna - Vórtice Radiante', vdx > 0 ? -260 : 260, -200, mods, engine, 'radiant_vortex');
+        engine.screenShake = 0.25;
+      }
+    }
+
+    // 8. Final Ray
+    for (const ray of this.finalRays) {
+      if (ray.checkCollision(px, py, pr)) {
+        if (!isShadeInvuln) {
+          DamageSystem.applyDamageToPlayer(player, 2, 'Aura Eterna - Raio Final', 0, -280, mods, engine, 'final_ray');
+          engine.screenShake = 0.32;
+        }
+        break;
+      }
+    }
+  }
+
+  override draw(ctx: CanvasRenderingContext2D, camY: number = 0): void {
+    renderAuraEternaBoss(ctx, this, camY);
+  }
+
+  override onAttackEnd(_endedAttack: string): void {
+    if (this.particles.length > 16) {
+      this.particles.splice(0, this.particles.length - 16);
+    }
+    if (!this.isDiving && this.afterimages.length > 0) {
+      this.afterimages = [];
+    }
+  }
+
+  override destroy(): void {
     this.crystals = [];
     this.homingBolts = [];
     this.lightBursts = [];
@@ -1880,12 +1753,6 @@ export class AuraEternaAI {
     this.comboQueue = [];
     this.recentAttacks = [];
     this.recentVariants = [];
-    this.orbs = [];
-    this.beams = [];
-    this.radialSwords = [];
-    this.fallingSwords = [];
-    this.swordWalls = [];
-    this.wallsOfLight = [];
-    this.bigBeams = [];
+    this.particles = [];
   }
 }

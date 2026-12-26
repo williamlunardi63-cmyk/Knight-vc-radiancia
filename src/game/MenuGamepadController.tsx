@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { CharmManager } from '../charms/manager';
 import { AudioManager } from '../audio/AudioManager';
-import { downloadGamePackage } from '../utils/gameDownloader';
 
 export function MenuGamepadController() {
   const keyBufferRef = useRef<string[]>([]);
@@ -53,6 +52,7 @@ export function MenuGamepadController() {
           if ((window as any).Achievements) {
             (window as any).Achievements.onSecretCodeUsed('AADD22');
           }
+          const { downloadGamePackage } = await import('../utils/gameDownloader');
           const res = await downloadGamePackage();
           window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
         }
@@ -145,9 +145,11 @@ export function MenuGamepadController() {
           const targetDl = [0, 0, 2, 2, 1, 1];
           if (dlBuf.length === 6 && dlBuf.every((val, idx) => val === targetDl[idx])) {
             AudioManager.playSound('achievement');
-            downloadGamePackage().then(res => {
-              window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
-            });
+            import('../utils/gameDownloader').then(({ downloadGamePackage }) =>
+              downloadGamePackage().then(res => {
+                window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
+              })
+            );
             gpDownloadBufferRef.current = [];
           }
         }

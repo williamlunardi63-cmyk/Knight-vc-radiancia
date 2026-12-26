@@ -5,6 +5,7 @@
  */
 
 import { SettingsManager } from './settings';
+import { drawAdditiveGlow, isLowFxMode } from './graphics/GlowCache';
 
 export interface FloatingTextItem {
   x: number;
@@ -59,9 +60,14 @@ export class CombatFxManager {
     x: number,
     y: number,
     amount: number,
-    type: 'normal' | 'crit' | 'spell' | 'heal' = 'normal'
+    type: 'normal' | 'crit' | 'spell' | 'heal' = 'normal',
+    damageNumbersEnabled?: boolean
   ) {
-    if (SettingsManager.load().videoGraphics?.damageNumbers === false) return;
+    if (damageNumbersEnabled === false || (damageNumbersEnabled === undefined && SettingsManager.load().videoGraphics?.damageNumbers === false)) return;
+
+    if (this.texts.length >= 24) {
+      this.texts.shift();
+    }
 
     // Random spread to avoid overlapping numbers
     const spreadX = (Math.random() - 0.5) * 36;
@@ -112,6 +118,9 @@ export class CombatFxManager {
     text: string,
     type: 'parry' | 'counter' = 'parry'
   ) {
+    if (this.texts.length >= 24) {
+      this.texts.shift();
+    }
     const color = type === 'parry' ? '#facc15' : '#38bdf8';
     const strokeColor = '#020617';
     this.texts.push({
@@ -138,6 +147,9 @@ export class CombatFxManager {
     innerColor?: string,
     isEllipse: boolean = false
   ) {
+    if (this.shockwaves.length >= 16) {
+      this.shockwaves.shift();
+    }
     this.shockwaves.push({
       x,
       y,
@@ -151,7 +163,10 @@ export class CombatFxManager {
     });
   }
 
-  spawnFlash(x: number, y: number, radius: number = 180, color: string = 'rgba(255, 255, 255, 0.5)') {
+  spawnFlash(x: number, y: number, radius: number = 180, color: string = '#ffffff') {
+    if (this.flashes.length >= 12) {
+      this.flashes.shift();
+    }
     this.flashes.push({
       x,
       y,
@@ -228,21 +243,31 @@ export class CombatFxManager {
   }
 
   draw(ctx: CanvasRenderingContext2D) {
+    const lowFx = isLowFxMode();
     ctx.save();
 
-    // 1. Draw Shockwaves
-    for (const sw of this.shockwaves) {
+    // 1. Draw Shockwaves (layered additive outer ring instead of shadowBlur)
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      const sw = this.shockwaves[i];
       const alpha = Math.max(0, sw.life / sw.maxLife);
-      ctx.save();
-      ctx.strokeStyle = sw.color;
-      ctx.globalAlpha = alpha * 0.9;
-      ctx.lineWidth = Math.max(1.5, 6 * (1 - sw.radius / sw.maxRadius));
+      const baseWidth = Math.max(1.5, 6 * (1 - sw.radius / sw.maxRadius));
 
-      if (sw.innerColor) {
-        ctx.shadowColor = sw.innerColor;
-        ctx.shadowBlur = 15;
+      if (sw.innerColor && !lowFx) {
+        ctx.strokeStyle = sw.innerColor;
+        ctx.globalAlpha = alpha * 0.36;
+        ctx.lineWidth = baseWidth * 2.5;
+        ctx.beginPath();
+        if (sw.isEllipse) {
+          ctx.ellipse(sw.x, sw.y, sw.radius, sw.radius * 0.42, 0, 0, Math.PI * 2);
+        } else {
+          ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+        }
+        ctx.stroke();
       }
 
+      ctx.strokeStyle = sw.color;
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.lineWidth = baseWidth;
       ctx.beginPath();
       if (sw.isEllipse) {
         ctx.ellipse(sw.x, sw.y, sw.radius, sw.radius * 0.42, 0, 0, Math.PI * 2);
@@ -250,37 +275,48 @@ export class CombatFxManager {
         ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
       }
       ctx.stroke();
-      ctx.restore();
     }
 
-    // 2. Draw Impact Flashes (Radial light blooms)
-    for (const fl of this.flashes) {
+    // 2. Draw Impact Flashes (cached GlowCache sprites)
+    for (let i = 0; i < this.flashes.length; i++) {
+      const fl = this.flashes[i];
       if (fl.alpha <= 0) continue;
-      ctx.save();
-      const grad = ctx.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, fl.radius);
-      grad.addColorStop(0, fl.color);
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.globalAlpha = fl.alpha;
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(fl.x, fl.y, fl.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      if (lowFx) {
+        ctx.save();
+        ctx.globalAlpha = fl.alpha * 0.35;
+        ctx.fillStyle = fl.color;
+        ctx.beginPath();
+        ctx.arc(fl.x, fl.y, fl.radius * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        drawAdditiveGlow(ctx, fl.x, fl.y, fl.radius, fl.color, fl.alpha * 0.85);
+      }
     }
 
     // 3. Draw Floating Combat Texts
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    for (const item of this.texts) {
+    for (let i = 0; i < this.texts.length; i++) {
+      const item = this.texts[i];
       const alpha = Math.min(1, item.life / (item.maxLife * 0.35));
       ctx.save();
       ctx.translate(item.x, item.y);
       ctx.scale(item.scale, item.scale);
       ctx.globalAlpha = alpha;
 
-      const font = `900 ${item.fontSize}px "Cinzel", "Trajan Pro", "Cinzel Decorative", serif, sans-serif`;
-      ctx.font = font;
+      ctx.font = `900 ${item.fontSize}px "Cinzel", "Trajan Pro", "Cinzel Decorative", serif, sans-serif`;
+
+      // Outer translucent halo for crits / parries / counters (zero blend barrier)
+      if (!lowFx && (item.type === 'crit' || item.type === 'parry' || item.type === 'counter')) {
+        ctx.globalAlpha = alpha * 0.38;
+        ctx.strokeStyle = item.color;
+        ctx.lineWidth = 9;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(item.text, 0, 0);
+        ctx.globalAlpha = alpha;
+      }
 
       // Heavy outline for maximum contrast in combat
       ctx.strokeStyle = item.strokeColor;
@@ -288,11 +324,6 @@ export class CombatFxManager {
       ctx.lineJoin = 'round';
       ctx.strokeText(item.text, 0, 0);
 
-      // Core text with slight glow
-      if (item.type === 'crit' || item.type === 'parry' || item.type === 'counter') {
-        ctx.shadowColor = item.color;
-        ctx.shadowBlur = 14;
-      }
       ctx.fillStyle = item.color;
       ctx.fillText(item.text, 0, 0);
 
@@ -300,22 +331,25 @@ export class CombatFxManager {
     }
 
     // 4. Draw Dream Dialogues (Ethereal Hollow Knight Boss thoughts)
-    for (const dd of this.dreamDialogues) {
+    for (let i = 0; i < this.dreamDialogues.length; i++) {
+      const dd = this.dreamDialogues[i];
       const progress = dd.life / dd.maxLife;
       const alpha = progress > 0.85 ? (1 - progress) / 0.15 : Math.min(1, progress / 0.2);
+      const clampedAlpha = Math.max(0, Math.min(1, alpha));
       ctx.save();
       ctx.translate(dd.x, dd.y);
-      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      ctx.globalAlpha = clampedAlpha;
 
-      const font = 'italic 600 20px "Cinzel", "Cinzel Decorative", serif, sans-serif';
-      ctx.font = font;
-      const textMetrics = ctx.measureText(`“${dd.text}”`);
+      ctx.font = 'italic 600 20px "Cinzel", "Cinzel Decorative", serif, sans-serif';
+      const formatted = `“${dd.text}”`;
+      const textMetrics = ctx.measureText(formatted);
       const boxW = Math.max(160, textMetrics.width + 50);
       const boxH = 40;
 
-      // Outer Dream Aura
-      ctx.shadowColor = '#e879f9';
-      ctx.shadowBlur = 20;
+      // Outer Dream Aura via GlowCache
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, 0, 0, boxW * 0.55, '#e879f9', 0.42 * clampedAlpha);
+      }
 
       // Background rounded pill
       ctx.fillStyle = 'rgba(20, 8, 28, 0.9)';
@@ -334,22 +368,24 @@ export class CombatFxManager {
       ctx.stroke();
 
       // Dream particles/essence dots
+      ctx.fillStyle = '#fde047';
       for (let p = 0; p < 4; p++) {
         const px = Math.sin(dd.life * 4 + p * 1.5) * (boxW * 0.42);
         const py = Math.cos(dd.life * 3 + p * 2) * 12;
-        ctx.fillStyle = '#fde047';
         ctx.beginPath();
         ctx.arc(px, py, 2, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Text inside
+      // Text inside (outline + crisp fill, zero shadowBlur)
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.strokeStyle = 'rgba(244, 114, 182, 0.45)';
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(formatted, 0, 0);
       ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = '#f472b6';
-      ctx.shadowBlur = 10;
-      ctx.fillText(`“${dd.text}”`, 0, 0);
+      ctx.fillText(formatted, 0, 0);
 
       ctx.restore();
     }

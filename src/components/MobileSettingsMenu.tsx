@@ -14,21 +14,26 @@ export function MobileSettingsMenu({ onClose }: { onClose: () => void }) {
   if (!settings) return null;
 
   const mobileUI = settings.mobileUI || DEFAULT_MOBILE_UI;
+  const isUltraOpt = !!settings.videoGraphics?.ultraOptimization;
   const isMaxOpt = !!settings.videoGraphics?.maxOptimization;
 
-  const handleToggleMaxOpt = () => {
+  const handleToggleUltraOpt = () => {
     AudioManager.playSound('apply');
-    if (isMaxOpt) {
+    if (isUltraOpt) {
       SettingsManager.updateVideoGraphics({
+        ultraOptimization: false,
         maxOptimization: false,
         disableCanvasShadows: false,
         simplifiedBackground: false,
         renderQuality: 'high',
         resolutionScale: 1.0,
-        particlesQuality: 'high'
+        customWidth: 1600,
+        customHeight: 900,
+        particlesQuality: 'high',
+        imageSmoothing: true
       });
     } else {
-      SettingsManager.applyMaxOptimization();
+      SettingsManager.applyUltraOptimization();
     }
     setSettings(SettingsManager.load());
   };
@@ -70,40 +75,40 @@ export function MobileSettingsMenu({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        {/* Quick Max Optimization Toggle for Mobile */}
+        {/* Quick Ultra Optimization Toggle for Mobile */}
         <div className={`p-4 rounded-xl border mb-6 transition-all flex items-center justify-between gap-3 ${
-          isMaxOpt 
-            ? 'bg-emerald-950/70 border-emerald-500/70 shadow-[0_0_15px_rgba(16,185,129,0.2)]' 
+          isUltraOpt || isMaxOpt
+            ? 'bg-cyan-950/70 border-cyan-500/70 shadow-[0_0_15px_rgba(6,182,212,0.2)]' 
             : 'bg-slate-950/60 border-slate-800'
         }`}>
           <div className="flex items-center gap-3">
-            <div className={`p-2 rounded-lg ${isMaxOpt ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-amber-400'}`}>
+            <div className={`p-2 rounded-lg ${isUltraOpt || isMaxOpt ? 'bg-cyan-400 text-slate-950' : 'bg-slate-800 text-amber-400'}`}>
               <Zap className="w-5 h-5" />
             </div>
             <div>
               <div className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                Otimização Máxima (60+ FPS)
-                {isMaxOpt && (
-                  <span className="text-[10px] bg-emerald-500 text-slate-950 px-1.5 py-0.5 rounded font-bold uppercase">
+                Ultra Otimização (FPS Máximo)
+                {(isUltraOpt || isMaxOpt) && (
+                  <span className="text-[10px] bg-cyan-400 text-slate-950 px-1.5 py-0.5 rounded font-bold uppercase">
                     Ativo
                   </span>
                 )}
               </div>
               <div className="text-xs text-slate-400">
-                Reduz sombras e efeitos para rodar 100% fluido no celular
+                Desativa partículas, sombras e brilhos para rodar liso no celular
               </div>
             </div>
           </div>
           <button
             id="btn-mobile-max-opt"
-            onClick={handleToggleMaxOpt}
+            onClick={handleToggleUltraOpt}
             className={`px-3 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all border ${
-              isMaxOpt
-                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+              isUltraOpt
+                ? 'bg-cyan-400 text-slate-950 border-cyan-300'
                 : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300'
             }`}
           >
-            {isMaxOpt ? 'Desativar' : 'Ativar'}
+            {isUltraOpt ? 'Desativar' : 'Ativar Ultra'}
           </button>
         </div>
 

@@ -1,9 +1,14 @@
 import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
-import { BossPhase, BossAttackType, BOSS_TOTAL_HEALTH, PHASE_THRESHOLDS } from './types';
+import { BossPhase, BossAttackType } from './types';
 import { AudioManager } from '../../audio/AudioManager';
 import { PlayerMemoryTracker } from './PlayerMemoryTracker';
 import { Particle } from '../engine';
-import { AKGroundWave, AKSpearRain, AKBlackSphere } from './AKProjectiles';
+import { AKGroundWave, AKSpearRain, AKBlackSphere, AKVoidShard } from './AKProjectiles';
+import { BaseBoss } from './BaseBoss';
+import { AntiRepetitionSelector, BossHudMetadata, Rect, formatBossPhaseTitle, rectsIntersect } from './BossShared';
+import { renderAbsoluteKnightBoss } from './renderers/AbsoluteKnightRenderer';
+import { ParrySystem } from './ParrySystem';
+import { DamageSystem } from '../damage/DamageSystem';
 
 interface Afterimage {
   x: number;
@@ -13,96 +18,138 @@ interface Afterimage {
   isShadow: boolean;
 }
 
-export class AbsoluteKnightAI {
-  x: number = 800;
-  y: number = GAME_HEIGHT - 50; // Terrestrial floor height
-  width: number = 55;
-  height: number = 85;
+const KNIGHT_PHASE_TITLES: Partial<Record<BossPhase, string>> = {
+  [BossPhase.PHASE_1]: 'Fase I • Mestre da Espada',
+  [BossPhase.PHASE_2]: 'Fase II • O Despertar do Vazio',
+  [BossPhase.PHASE_3]: 'Fase III • O Vazio Alado',
+  [BossPhase.DEFEATED]: 'O Receptáculo Caiu'
+};
+
+const KNIGHT_DREAM_QUOTES = [
+  '...Sem mente para pensar...',
+  '...Sem vontade para quebrar...',
+  '...Sem voz para clamar sofrimento...',
+  '...Nascido de Deus e do Vazio...',
+  '...Irmão... sele o destino...'
+];
+
+export class AbsoluteKnightAI extends BaseBoss {
+  readonly bossId = 'absolute_knight';
+
+  override x: number = 800;
+  override y: number = GAME_HEIGHT - 50;
+  override width: number = 55;
+  override height: number = 85;
   facing: number = -1;
 
-  health: number = BOSS_TOTAL_HEALTH;
-  maxHealth: number = BOSS_TOTAL_HEALTH;
-  phase: BossPhase = BossPhase.PHASE_1;
-  isDefeated: boolean = false;
-  isStaggered: boolean = false;
-  
+  override health: number = 2500;
+  override maxHealth: number = 2500;
+  override phase: BossPhase = BossPhase.PHASE_1;
+  private atomicEnabled: boolean = false;
+
   memoryTracker: PlayerMemoryTracker = new PlayerMemoryTracker();
 
   // Projectiles specific to Absolute Knight
   groundWaves: AKGroundWave[] = [];
   spearRains: AKSpearRain[] = [];
   blackSpheres: AKBlackSphere[] = [];
+  voidShards: AKVoidShard[] = [];
 
-  // Telegraph Warning System for Instant Attack Recognition
+  // Visual Telegraph System
   telegraphType: 'NONE' | 'RUSH' | 'SLASH' | 'UPPERCUT' | 'PARRY' | 'DIVE' | 'GROUND_WAVE' | 'VOID_SPHERE' | 'SPEAR_RAIN' = 'NONE';
   telegraphTimer: number = 0;
   telegraphMaxTimer: number = 0.26;
   telegraphAimX: number = 0;
   telegraphAimY: number = 0;
 
-  // Engine compat properties
-  invulnTimer: number = 0;
-  whiteFlashTimer: number = 0; // Pure white damage flash on hit
-  isTeleporting: boolean = false;
-  teleportAlpha: number = 1;
   teleportTargetX: number = 800;
   teleportTargetY: number = GAME_HEIGHT - 50;
   teleportTimer: number = 0;
-
-  orbs: any[] = [];
-  beams: any[] = [];
-  radialSwords: any[] = [];
-  fallingSwords: any[] = [];
-  swordWalls: any[] = [];
-  wallsOfLight: any[] = [];
-  bigBeams: any[] = [];
 
   // Knight specific physics & state
   vx: number = 0;
   vy: number = 0;
   isGrounded: boolean = true;
-  
-  stateTimer: number = 0;
+
   currentAttack: BossAttackType = BossAttackType.IDLE;
-  attackCooldown: number = 1.8;
-  
+  attackCooldown: number = 1.15;
+
   isParryable: boolean = false;
   parryStaggerTimer: number = 0;
   hasUnlockedWings: boolean = false;
+  isPhase2Transforming: boolean = false;
   isPhase3Transforming: boolean = false;
+  isAerialHovering: boolean = false;
+  hoverTargetY: number = GAME_HEIGHT - 240;
+  damageSinceStagger: number = 0;
+  lastTrackedHealth: number = 2500;
   wingBurstTimer: number = 0;
   wingAngle: number = 0;
 
   // Animation & Visual FX
   afterimages: Afterimage[] = [];
   particles: Particle[] = [];
-  slashHitbox: { x: number, y: number, w: number, h: number, active: boolean, life: number, type?: string } = { x: 0, y: 0, w: 0, h: 0, active: false, life: 0 };
+  slashHitbox: { x: number; y: number; w: number; h: number; active: boolean; life: number; type?: string } = {
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+    active: false,
+    life: 0
+  };
   bossNailAngle: number = 2.1;
   bossNailTargetAngle: number = 2.1;
+  bossNailTrail: { angle: number; alpha: number }[] = [];
   capeWaveTime: number = 0;
-  
-  // AI Weights & History
-  recentAttacks: BossAttackType[] = [];
-  comboCount: number = 0;
-  maxCombos: number = 1;
 
-  vulnerableToFinish: boolean = false;
+  // Adaptive selector & combo tracking
+  private attackSelector = new AntiRepetitionSelector<BossAttackType>(3, 0.1, 0.25);
+  comboCount: number = 0;
+  maxCombos: number = 2;
 
   constructor() {
+    super();
     this.phase = BossPhase.PHASE_1;
+    this.lastTrackedHealth = this.health;
   }
 
-  getHitbox() {
+  override isAtomicMode(): boolean {
+    return this.atomicEnabled;
+  }
+
+  override getHudMetadata(): BossHudMetadata {
+    return {
+      name: this.atomicEnabled ? 'Cavaleiro Absoluto • Atômico' : 'Cavaleiro Absoluto',
+      title: formatBossPhaseTitle(this.phase, KNIGHT_PHASE_TITLES, 'Fase I • Mestre da Espada'),
+      theme: this.atomicEnabled ? 'atomic' : 'knight'
+    };
+  }
+
+  override getDreamDialogue(): string {
+    return KNIGHT_DREAM_QUOTES[Math.floor(Math.random() * KNIGHT_DREAM_QUOTES.length)];
+  }
+
+  override onPlayerDash(facing: number): void {
+    this.memoryTracker.recordDash(facing);
+  }
+
+  override onPlayerNailHit(player: any, engine: any): void {
+    ParrySystem.checkParry(player, this, engine);
+  }
+
+  override getHitbox(): Rect | null {
+    if (this.isDefeated) return null;
     if (this.isTeleporting && this.teleportAlpha < 0.3) return null;
-    return { x: this.x - this.width/2, y: this.y - this.height, w: this.width, h: this.height };
+    return { x: this.x - this.width / 2, y: this.y - this.height, w: this.width, h: this.height };
   }
 
-  takeDamage(amount: number, isNail: boolean = true) {
+  takeDamage(_amount: number, _isNail: boolean = true) {
     // Damage handled centrally by DamageSystem
   }
 
-  triggerDefeat() {
+  override triggerDefeat(): void {
     this.isDefeated = true;
+    this.phase = BossPhase.DEFEATED;
     this.currentAttack = BossAttackType.IDLE;
     this.slashHitbox.active = false;
     this.vx = 0;
@@ -110,35 +157,92 @@ export class AbsoluteKnightAI {
     AudioManager.playFinalClimax();
   }
 
-  processPhaseThresholds(): { died: boolean; staggered: boolean } {
+  override processPhaseThresholds(): { died: boolean; staggered: boolean } {
     if (this.health <= 0) {
       this.triggerDefeat();
       return { died: true, staggered: false };
     }
 
-    if (this.phase === BossPhase.PHASE_1 && this.health <= BOSS_TOTAL_HEALTH - PHASE_THRESHOLDS.PHASE_1) {
+    // Track cumulative damage for natural Hollow Knight-style stagger/heal windows
+    const dealt = Math.max(0, this.lastTrackedHealth - this.health);
+    this.lastTrackedHealth = this.health;
+    if (!this.isStaggered) {
+      this.damageSinceStagger += dealt;
+    }
+
+    const p2Threshold = Math.round(this.maxHealth * 0.65);
+    const p3Threshold = Math.round(this.maxHealth * 0.32);
+
+    if (this.phase === BossPhase.PHASE_1 && this.health <= p2Threshold) {
       this.phase = BossPhase.PHASE_2;
-      this.hasUnlockedWings = false; // Strictly NO wings in Phase 2
+      this.hasUnlockedWings = true;
+      this.isPhase2Transforming = true;
+      this.wingBurstTimer = 1.7;
+      this.isAerialHovering = true;
       this.maxCombos = 2;
-      return { died: false, staggered: true };
-    } else if (this.phase === BossPhase.PHASE_2 && this.health <= BOSS_TOTAL_HEALTH - PHASE_THRESHOLDS.PHASE_1 - PHASE_THRESHOLDS.PHASE_2) {
-      this.phase = BossPhase.PHASE_3;
-      this.isPhase3Transforming = true;
-      this.wingBurstTimer = 2.5;
-      this.hasUnlockedWings = true; // Wings unlocked ONLY in Phase 3!
-      this.maxCombos = 3;
+      this.damageSinceStagger = 0;
       this.currentAttack = BossAttackType.IDLE;
+      this.slashHitbox.active = false;
       this.vx = 0;
       this.vy = 0;
       AudioManager.playBossStagger();
+      AudioManager.playPhaseMusic(BossPhase.PHASE_2);
+      return { died: false, staggered: true };
+    } else if (this.phase === BossPhase.PHASE_2 && this.health <= p3Threshold) {
+      this.phase = BossPhase.PHASE_3;
+      this.isPhase3Transforming = true;
+      this.wingBurstTimer = 1.4;
+      this.hasUnlockedWings = true;
+      this.isAerialHovering = true;
+      this.maxCombos = 3;
+      this.damageSinceStagger = 0;
+      this.currentAttack = BossAttackType.IDLE;
+      this.slashHitbox.active = false;
+      this.vx = 0;
+      this.vy = 0;
+      AudioManager.playBossStagger();
+      AudioManager.playPhaseMusic(BossPhase.PHASE_3);
       return { died: false, staggered: true };
     }
+
+    // Natural mid-phase stagger window so the player can safely Focus/Heal!
+    const staggerLimit = this.atomicEnabled ? 620 : 520;
+    if (this.damageSinceStagger >= staggerLimit && !this.isStaggered && !this.isPhase2Transforming && !this.isPhase3Transforming) {
+      this.damageSinceStagger = 0;
+      this.triggerHealStagger(1.8);
+      return { died: false, staggered: true };
+    }
+
     return { died: false, staggered: false };
   }
 
-  enableAtomic() {}
+  triggerHealStagger(duration: number = 2.25) {
+    this.isStaggered = true;
+    this.isAerialHovering = false;
+    this.parryStaggerTimer = duration;
+    this.currentAttack = BossAttackType.IDLE;
+    this.slashHitbox.active = false;
+    this.telegraphTimer = 0;
+    this.telegraphType = 'NONE';
+    this.isParryable = false;
+    this.vx = -this.facing * 260;
+    this.vy = -120;
+    this.isGrounded = false;
+    this.comboCount = 0;
+    AudioManager.playBossStagger();
+    this.spawnDust(this.x, this.y, 28);
+  }
 
-  update(dt: number, px: number, py: number, pvx: number, pvy: number, arena?: any, engine?: any) {
+  override enableAtomic(): void {
+    this.atomicEnabled = true;
+    this.maxHealth = 3200;
+    this.health = 3200;
+    this.lastTrackedHealth = 3200;
+    this.maxCombos = 3;
+    this.attackCooldown = 0.6;
+  }
+
+  override update(dt: number, px: number, py: number, pvx: number, pvy: number): void {
     if (this.isDefeated) {
       this.stateTimer += dt;
       return;
@@ -146,9 +250,9 @@ export class AbsoluteKnightAI {
 
     this.stateTimer += dt;
     if (this.whiteFlashTimer > 0) this.whiteFlashTimer -= dt;
+    if (this.telegraphTimer > 0) this.telegraphTimer -= dt;
     this.memoryTracker.recordSnapshot(px, py, pvx, pvy, 1, true, this.x, this.y, this.facing, dt);
 
-    // Update slash hitbox
     if (this.slashHitbox.active) {
       this.slashHitbox.life -= dt;
       if (this.slashHitbox.life <= 0) {
@@ -156,48 +260,50 @@ export class AbsoluteKnightAI {
       }
     }
 
-    // Phase 3 transformation sequence (Handled early before physics/gravity)
-    if (this.isPhase3Transforming) {
+    if (this.isPhase2Transforming || this.isPhase3Transforming) {
       this.wingBurstTimer -= dt;
-      this.wingAngle += dt * 15;
-      
-      const floatY = GAME_HEIGHT - 280;
+      this.wingAngle += dt * (this.isPhase3Transforming ? 16 : 11);
+
+      const floatY = this.isPhase3Transforming ? GAME_HEIGHT - 300 : GAME_HEIGHT - 245;
       if (this.y > floatY) {
-        this.y -= 120 * dt;
+        this.y -= 150 * dt;
       } else {
-        this.y = floatY;
+        this.y = floatY + Math.sin(this.stateTimer * 5) * 6;
       }
       this.vx = 0;
       this.vy = 0;
       this.isGrounded = false;
 
-      if (Math.random() < 0.6) {
+      if (Math.random() < 0.55) {
+        const sparkColor = this.isPhase3Transforming
+          ? (Math.random() < 0.5 ? '#fde047' : '#f97316')
+          : (Math.random() < 0.5 ? '#fb923c' : '#0f172a');
         this.particles.push(new Particle(
-          this.x + (Math.random() - 0.5) * 100,
-          this.y - 40 + (Math.random() - 0.5) * 100,
-          (Math.random() - 0.5) * 220,
-          (Math.random() - 0.5) * 220,
-          Math.random() < 0.5 ? '#a855f7' : '#facc15',
+          this.x + (Math.random() - 0.5) * 110,
+          this.y - 45 + (Math.random() - 0.5) * 110,
+          (Math.random() - 0.5) * 240,
+          (Math.random() - 0.5) * 240,
+          sparkColor,
           Math.random() * 4 + 2,
-          0.6,
-          0.6,
+          0.55,
+          0.55,
           'circle'
         ));
       }
 
       if (this.wingBurstTimer <= 0) {
+        this.isPhase2Transforming = false;
         this.isPhase3Transforming = false;
-        this.y = GAME_HEIGHT - 50;
+        this.isAerialHovering = true;
         this.vy = 0;
-        this.isGrounded = true;
-        this.attackCooldown = 0.8;
+        this.isGrounded = false;
+        this.attackCooldown = 0.95;
         this.currentAttack = BossAttackType.IDLE;
-        this.spawnDust(this.x, this.y, 25);
+        this.spawnDust(this.x, GAME_HEIGHT - 50, 26);
       }
       return;
     }
 
-    // Handle Teleporting state
     if (this.isTeleporting) {
       this.teleportTimer += dt;
       if (this.teleportTimer < 0.2) {
@@ -218,25 +324,53 @@ export class AbsoluteKnightAI {
       return;
     }
 
-    // Update Projectiles
-    this.groundWaves.forEach(w => w.update(dt));
-    this.groundWaves = this.groundWaves.filter(w => w.active);
-    
-    this.spearRains.forEach(s => s.update(dt));
-    this.spearRains = this.spearRains.filter(s => s.active);
-    
-    this.blackSpheres.forEach(s => s.update(dt, px, py));
-    this.blackSpheres = this.blackSpheres.filter(s => s.active);
+    for (let i = this.groundWaves.length - 1; i >= 0; i--) {
+      this.groundWaves[i].update(dt);
+      if (!this.groundWaves[i].active) this.groundWaves.splice(i, 1);
+    }
+    for (let i = this.spearRains.length - 1; i >= 0; i--) {
+      this.spearRains[i].update(dt);
+      if (!this.spearRains[i].active) this.spearRains.splice(i, 1);
+    }
+    for (let i = this.blackSpheres.length - 1; i >= 0; i--) {
+      const s = this.blackSpheres[i];
+      s.update(dt, px, py);
+      if (!s.active) {
+        if (s.shouldBurst) {
+          this.burstSphereShards(s.x, s.y);
+        }
+        this.blackSpheres.splice(i, 1);
+      }
+    }
+    for (let i = this.voidShards.length - 1; i >= 0; i--) {
+      this.voidShards[i].update(dt);
+      if (!this.voidShards[i].active) this.voidShards.splice(i, 1);
+    }
 
-    // Gravity (Only when not grounded)
-    if (!this.isGrounded) {
+    const shouldHover =
+      !this.isStaggered &&
+      (this.phase === BossPhase.PHASE_2 || this.phase === BossPhase.PHASE_3) &&
+      this.isAerialHovering &&
+      this.currentAttack !== BossAttackType.AK_WING_DIVE &&
+      this.currentAttack !== BossAttackType.AK_GROUND_WAVE &&
+      this.currentAttack !== BossAttackType.LEAP_REPOSITION &&
+      this.currentAttack !== BossAttackType.CLOSE_GRAB &&
+      this.currentAttack !== BossAttackType.PARRY_STANCE;
+
+    if (shouldHover) {
+      this.hoverTargetY =
+        (this.phase === BossPhase.PHASE_3 ? GAME_HEIGHT - 275 : GAME_HEIGHT - 210) +
+        Math.sin(this.stateTimer * 3.1) * 26;
+      const dy = this.hoverTargetY - this.y;
+      this.vy += (dy * 7.5 - this.vy * 4.5) * dt;
+      this.isGrounded = false;
+    } else if (!this.isGrounded) {
       this.vy += 2400 * dt;
     }
-    
+
     this.x += this.vx * dt;
     this.y += this.vy * dt;
 
-    // Floor collision
     const floorY = GAME_HEIGHT - 50;
     if (this.y >= floorY) {
       if (!this.isGrounded && Math.abs(this.vy) > 200) {
@@ -246,11 +380,10 @@ export class AbsoluteKnightAI {
       this.vy = 0;
       this.isGrounded = true;
       if (this.currentAttack === BossAttackType.IDLE) {
-        this.vx *= Math.pow(0.01, dt); // Friction
+        this.vx *= Math.pow(0.01, dt);
       }
     }
 
-    // Wall Bounds Clamping & Wall Collision Resolution (prevents wall sticking)
     const minX = 90;
     const maxX = GAME_WIDTH - 90;
     if (this.x <= minX) {
@@ -271,7 +404,6 @@ export class AbsoluteKnightAI {
       }
     }
 
-    // Afterimage tracking for high-speed movements
     if (Math.abs(this.vx) > 300 || Math.abs(this.vy) > 300 || this.currentAttack === BossAttackType.AK_LASER_DASH) {
       if (Math.random() < 0.6) {
         this.afterimages.push({
@@ -283,7 +415,6 @@ export class AbsoluteKnightAI {
         });
       }
     }
-    // Update afterimages
     for (let i = this.afterimages.length - 1; i >= 0; i--) {
       this.afterimages[i].alpha -= dt * 3.5;
       if (this.afterimages[i].alpha <= 0) {
@@ -291,13 +422,15 @@ export class AbsoluteKnightAI {
       }
     }
 
-    // Particles update
-    this.particles = this.particles.filter(p => {
+    if (this.particles.length > 60) {
+      this.particles.splice(0, this.particles.length - 40);
+    }
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
       p.update(dt);
-      return p.life > 0;
-    });
+      if (p.life <= 0) this.particles.splice(i, 1);
+    }
 
-    // Parry stagger timer
     if (this.parryStaggerTimer > 0) {
       this.parryStaggerTimer -= dt;
       this.isParryable = false;
@@ -309,32 +442,38 @@ export class AbsoluteKnightAI {
       return;
     }
 
-
-
-    // Attack AI State Machine
     if (this.currentAttack === BossAttackType.IDLE) {
+      this.facing = px >= this.x ? 1 : -1;
+      const distToPlayer = Math.abs(px - this.x);
+
       if (this.isGrounded) {
-        this.facing = px >= this.x ? 1 : -1;
-        const distToPlayer = Math.abs(px - this.x);
-        
-        // Scale pursuit speed dynamically based on the current phase
         let pursueSpeed = 190;
         let spacingSpeed = 120;
         if (this.phase === BossPhase.PHASE_2) {
-          pursueSpeed = 260;
-          spacingSpeed = 160;
+          pursueSpeed = 240;
+          spacingSpeed = 150;
         } else if (this.phase === BossPhase.PHASE_3) {
-          pursueSpeed = 340;
-          spacingSpeed = 200;
+          pursueSpeed = 300;
+          spacingSpeed = 185;
         }
 
-        // Active pursue & stance positioning
         if (distToPlayer > 170) {
-          this.vx = this.facing * pursueSpeed; // Active ground pursuit
+          this.vx = this.facing * pursueSpeed;
         } else if (distToPlayer < 80) {
-          this.vx = -this.facing * spacingSpeed; // Tactical spacing backstep
+          this.vx = -this.facing * spacingSpeed;
         } else {
           this.vx *= Math.pow(0.001, dt);
+        }
+      } else if (this.isAerialHovering) {
+        // Winged gliding reposition in Phase 2 & 3
+        const desiredDist = this.phase === BossPhase.PHASE_3 ? 280 : 240;
+        const glideSpeed = this.phase === BossPhase.PHASE_3 ? 290 : 220;
+        if (distToPlayer > desiredDist + 80) {
+          this.vx += (this.facing * glideSpeed - this.vx) * Math.min(1, dt * 4);
+        } else if (distToPlayer < desiredDist - 90) {
+          this.vx += (-this.facing * glideSpeed * 0.85 - this.vx) * Math.min(1, dt * 4);
+        } else {
+          this.vx += (Math.sin(this.stateTimer * 2.2) * 90 - this.vx) * Math.min(1, dt * 3);
         }
       }
       this.attackCooldown -= dt;
@@ -347,22 +486,30 @@ export class AbsoluteKnightAI {
 
     this.capeWaveTime += dt;
 
-    // Smooth Boss Great Nail Kinematics (Zero Teleportation)
     if (this.currentAttack === BossAttackType.UPWARD_SWORD_STRIKE) {
-      this.bossNailTargetAngle = -1.55; // Straight up towards sky
+      this.bossNailTargetAngle = -1.55;
     } else if (this.currentAttack === BossAttackType.PARRY_STANCE) {
-      this.bossNailTargetAngle = -0.92; // High angled guard stance
+      this.bossNailTargetAngle = -0.92;
     } else if (this.currentAttack === BossAttackType.AK_LASER_DASH) {
-      this.bossNailTargetAngle = 0.05; // Leveled laser thrust
+      this.bossNailTargetAngle = 0.05;
     } else if (this.currentAttack === BossAttackType.AK_WING_DIVE) {
-      this.bossNailTargetAngle = 1.57; // Plunging downward spike
+      this.bossNailTargetAngle = 1.57;
     } else if (this.slashHitbox.active) {
-      this.bossNailTargetAngle = 0.25; // Forward cleaving slice
+      this.bossNailTargetAngle = 0.25;
     } else {
-      // Idle resting pose slung diagonally across shoulder with natural breathing
       this.bossNailTargetAngle = 2.15 + Math.sin(this.stateTimer * 4) * 0.08;
     }
     this.bossNailAngle += (this.bossNailTargetAngle - this.bossNailAngle) * Math.min(1, dt * 14);
+
+    if (this.slashHitbox.active || this.currentAttack === BossAttackType.AK_LASER_DASH) {
+      this.bossNailTrail.push({ angle: this.bossNailAngle, alpha: 0.9 });
+      if (this.bossNailTrail.length > 5) this.bossNailTrail.shift();
+    } else if (this.bossNailTrail.length > 0) {
+      for (let i = this.bossNailTrail.length - 1; i >= 0; i--) {
+        this.bossNailTrail[i].alpha -= dt * 6;
+        if (this.bossNailTrail[i].alpha <= 0) this.bossNailTrail.splice(i, 1);
+      }
+    }
   }
 
   triggerParryStagger(duration: number = 0.8) {
@@ -390,11 +537,9 @@ export class AbsoluteKnightAI {
   }
 
   private chooseNextAttack(px: number, py: number, pvy: number) {
-    // Check if boss is trapped near wall bounds
     const isNearLeftWall = this.x <= 200;
     const isNearRightWall = this.x >= GAME_WIDTH - 200;
 
-    // If cornered at wall, high chance to Shadow Teleport to center or behind player!
     if ((isNearLeftWall || isNearRightWall) && Math.random() < 0.6) {
       const targetX = GAME_WIDTH / 2 + (Math.random() - 0.5) * 300;
       this.triggerShadowTeleport(targetX);
@@ -407,97 +552,82 @@ export class AbsoluteKnightAI {
     const isBehind = this.memoryTracker.isPlayerBehindBoss(px, this.x, this.facing);
     const repeatedDash = this.memoryTracker.getRepeatedDashDirection();
 
-    let weights: Record<string, number> = {
+    const weights: Partial<Record<BossAttackType, number>> = {
       [BossAttackType.DASH_REPOSITION]: 12,
       [BossAttackType.LEAP_REPOSITION]: 12,
-      [BossAttackType.CLOSE_GRAB]: 14, // Fast Slash
+      [BossAttackType.CLOSE_GRAB]: 14,
       [BossAttackType.UPWARD_SWORD_STRIKE]: 12,
       [BossAttackType.PARRY_STANCE]: 8,
       [BossAttackType.AK_GROUND_WAVE]: 12,
       [BossAttackType.AK_LASER_DASH]: 10,
-      [BossAttackType.AK_BLACK_SPHERE]: 8,
+      [BossAttackType.AK_BLACK_SPHERE]: 8
     };
 
-    if (this.phase === BossPhase.PHASE_2 || this.phase === BossPhase.PHASE_3) {
-      weights[BossAttackType.AK_SPEAR_RAIN] = 15;
-      weights[BossAttackType.AK_LASER_DASH] = 16;
+    if (this.phase === BossPhase.PHASE_2) {
+      weights[BossAttackType.AK_SPEAR_RAIN] = 20;
+      weights[BossAttackType.AK_LASER_DASH] = 18;
+      weights[BossAttackType.AK_WING_DIVE] = 18;
+      weights[BossAttackType.AK_BLACK_SPHERE] = 14;
+      weights[BossAttackType.WING_AIR_DODGE] = 10;
     }
     if (this.phase === BossPhase.PHASE_3) {
-      weights[BossAttackType.WING_AIR_DODGE] = 20;
-      weights[BossAttackType.AK_WING_DIVE] = 22;
+      weights[BossAttackType.AK_SPEAR_RAIN] = 22;
+      weights[BossAttackType.AK_LASER_DASH] = 20;
+      weights[BossAttackType.WING_AIR_DODGE] = 18;
+      weights[BossAttackType.AK_WING_DIVE] = 28;
+      weights[BossAttackType.AK_BLACK_SPHERE] = 18;
+      weights[BossAttackType.CLOSE_GRAB] = 6;
     }
 
-    // Adaptive Weight Adjustments
     if (isPlayerAbove) {
       if (this.hasUnlockedWings) {
-        weights[BossAttackType.WING_AIR_DODGE] += 40;
+        weights[BossAttackType.WING_AIR_DODGE] = (weights[BossAttackType.WING_AIR_DODGE] ?? 0) + 40;
       } else {
-        weights[BossAttackType.UPWARD_SWORD_STRIKE] += 50;
-        weights[BossAttackType.DASH_REPOSITION] += 30;
+        weights[BossAttackType.UPWARD_SWORD_STRIKE] = (weights[BossAttackType.UPWARD_SWORD_STRIKE] ?? 0) + 50;
+        weights[BossAttackType.DASH_REPOSITION] = (weights[BossAttackType.DASH_REPOSITION] ?? 0) + 30;
       }
     }
 
     if (avgDist > 450) {
-      weights[BossAttackType.AK_BLACK_SPHERE] += 30;
-      weights[BossAttackType.AK_LASER_DASH] += 30;
-      weights[BossAttackType.DASH_REPOSITION] += 20;
+      weights[BossAttackType.AK_BLACK_SPHERE] = (weights[BossAttackType.AK_BLACK_SPHERE] ?? 0) + 30;
+      weights[BossAttackType.AK_LASER_DASH] = (weights[BossAttackType.AK_LASER_DASH] ?? 0) + 30;
+      weights[BossAttackType.DASH_REPOSITION] = (weights[BossAttackType.DASH_REPOSITION] ?? 0) + 20;
       weights[BossAttackType.CLOSE_GRAB] = 0;
       weights[BossAttackType.UPWARD_SWORD_STRIKE] = 0;
     } else if (avgDist < 160) {
-      weights[BossAttackType.CLOSE_GRAB] += 45;
-      weights[BossAttackType.PARRY_STANCE] += 25;
-      weights[BossAttackType.AK_GROUND_WAVE] += 20;
+      weights[BossAttackType.CLOSE_GRAB] = (weights[BossAttackType.CLOSE_GRAB] ?? 0) + 45;
+      weights[BossAttackType.PARRY_STANCE] = (weights[BossAttackType.PARRY_STANCE] ?? 0) + 25;
+      weights[BossAttackType.AK_GROUND_WAVE] = (weights[BossAttackType.AK_GROUND_WAVE] ?? 0) + 20;
       weights[BossAttackType.AK_BLACK_SPHERE] = 0;
     }
 
     if (isAirborneExcessive) {
-      weights[BossAttackType.UPWARD_SWORD_STRIKE] += 35;
+      weights[BossAttackType.UPWARD_SWORD_STRIKE] = (weights[BossAttackType.UPWARD_SWORD_STRIKE] ?? 0) + 35;
       if (this.phase !== BossPhase.PHASE_1) {
-        weights[BossAttackType.AK_SPEAR_RAIN] += 30;
+        weights[BossAttackType.AK_SPEAR_RAIN] = (weights[BossAttackType.AK_SPEAR_RAIN] ?? 0) + 30;
       }
     }
 
     if (isBehind) {
-      weights[BossAttackType.DASH_REPOSITION] += 25;
-      weights[BossAttackType.CLOSE_GRAB] += 15;
+      weights[BossAttackType.DASH_REPOSITION] = (weights[BossAttackType.DASH_REPOSITION] ?? 0) + 25;
+      weights[BossAttackType.CLOSE_GRAB] = (weights[BossAttackType.CLOSE_GRAB] ?? 0) + 15;
     }
 
     if (repeatedDash !== null) {
-      weights[BossAttackType.AK_BLACK_SPHERE] += 25;
-      weights[BossAttackType.AK_LASER_DASH] += 25;
+      weights[BossAttackType.AK_BLACK_SPHERE] = (weights[BossAttackType.AK_BLACK_SPHERE] ?? 0) + 25;
+      weights[BossAttackType.AK_LASER_DASH] = (weights[BossAttackType.AK_LASER_DASH] ?? 0) + 25;
     }
 
-    // Anti-repetition penalty
-    this.recentAttacks.forEach(att => {
-      if (weights[att]) {
-        weights[att] *= 0.1;
-      }
-    });
-
-    let totalWeight = 0;
-    for (const key in weights) totalWeight += weights[key];
-    
-    let randomVal = Math.random() * totalWeight;
-    let chosen: BossAttackType = BossAttackType.DASH_REPOSITION;
-    
-    for (const key in weights) {
-      randomVal -= weights[key];
-      if (randomVal <= 0) {
-        chosen = key as BossAttackType;
-        break;
-      }
-    }
-
+    const chosen = this.attackSelector.pick(weights, BossAttackType.DASH_REPOSITION);
     this.currentAttack = chosen;
     this.stateTimer = 0;
     this.isParryable = false;
 
-    this.telegraphMaxTimer = this.phase === BossPhase.PHASE_3 ? 0.22 : 0.28;
+    this.telegraphMaxTimer = this.phase === BossPhase.PHASE_3 ? 0.32 : 0.40;
     this.telegraphTimer = this.telegraphMaxTimer;
     this.telegraphAimX = px;
     this.telegraphAimY = py;
 
-    // Set precise telegraph visual type for player recognition
     switch (chosen) {
       case BossAttackType.DASH_REPOSITION:
       case BossAttackType.AK_LASER_DASH:
@@ -529,21 +659,21 @@ export class AbsoluteKnightAI {
         break;
     }
 
-    this.recentAttacks.push(chosen);
-    if (this.recentAttacks.length > 3) this.recentAttacks.shift();
+    if (this.telegraphType !== 'NONE') {
+      AudioManager.playBossTelegraph(this.phase === BossPhase.PHASE_3 ? 0.96 : 0.86);
+    }
+
     this.memoryTracker.recordAction(chosen);
 
-    // Initial setups for attacks
     switch (chosen) {
       case BossAttackType.DASH_REPOSITION:
         this.facing = px >= this.x ? 1 : -1;
-        // Ensure dash direction moves away from walls if too close
         if (this.x < 150) this.facing = 1;
         if (this.x > GAME_WIDTH - 150) this.facing = -1;
         this.vx = this.facing * 1050;
         AudioManager.playDash();
         break;
-      case BossAttackType.LEAP_REPOSITION:
+      case BossAttackType.LEAP_REPOSITION: {
         this.facing = px >= this.x ? 1 : -1;
         this.vy = -850;
         let targetXLeap = px + (px >= this.x ? -60 : 60);
@@ -552,6 +682,7 @@ export class AbsoluteKnightAI {
         this.isGrounded = false;
         AudioManager.playDash();
         break;
+      }
       case BossAttackType.CLOSE_GRAB:
         this.facing = px >= this.x ? 1 : -1;
         this.vx = this.facing * 150;
@@ -564,7 +695,7 @@ export class AbsoluteKnightAI {
         this.facing = px >= this.x ? 1 : -1;
         this.vx = 0;
         break;
-      case BossAttackType.WING_AIR_DODGE:
+      case BossAttackType.WING_AIR_DODGE: {
         this.vy = -650;
         let dodgeDir = px > this.x ? -1 : 1;
         if (this.x < 200) dodgeDir = 1;
@@ -573,13 +704,15 @@ export class AbsoluteKnightAI {
         this.isGrounded = false;
         AudioManager.playDash();
         break;
-      case BossAttackType.AK_WING_DIVE:
+      }
+      case BossAttackType.AK_WING_DIVE: {
         this.vy = -950;
-        let diveTarget = Math.max(120, Math.min(GAME_WIDTH - 120, px));
+        const diveTarget = Math.max(120, Math.min(GAME_WIDTH - 120, px));
         this.vx = (diveTarget - this.x) * 1.4;
         this.isGrounded = false;
         AudioManager.playDash();
         break;
+      }
       case BossAttackType.AK_LASER_DASH:
         this.facing = px >= this.x ? 1 : -1;
         if (this.x < 150) this.facing = 1;
@@ -606,7 +739,6 @@ export class AbsoluteKnightAI {
 
   private updateAttack(dt: number, px: number, py: number) {
     switch (this.currentAttack) {
-      
       case BossAttackType.DASH_REPOSITION:
         if (this.stateTimer > 0.22) {
           this.vx = 0;
@@ -624,7 +756,7 @@ export class AbsoluteKnightAI {
         }
         break;
 
-      case BossAttackType.CLOSE_GRAB: // Fast Nail Slash
+      case BossAttackType.CLOSE_GRAB:
         if (this.stateTimer > 0.12 && this.stateTimer < 0.22) {
           this.isParryable = true;
         }
@@ -648,7 +780,7 @@ export class AbsoluteKnightAI {
           this.isParryable = false;
           this.slashHitbox = { x: this.x - 55, y: this.y - 150, w: 110, h: 140, active: true, life: 0.28, type: 'upward_strike' };
           AudioManager.playNailHit();
-          this.vy = -350; // Small upward pop
+          this.vy = -350;
           this.isGrounded = false;
         }
         if (this.stateTimer > 0.75) {
@@ -704,30 +836,34 @@ export class AbsoluteKnightAI {
       case BossAttackType.AK_GROUND_WAVE:
         if (this.isGrounded && this.stateTimer > 0.35 && this.stateTimer < 0.45) {
           this.groundWaves.push(new AKGroundWave(this.x + this.facing * 40, this.y, this.facing));
+          if (this.phase === BossPhase.PHASE_2 || this.phase === BossPhase.PHASE_3) {
+            this.groundWaves.push(new AKGroundWave(this.x - this.facing * 40, this.y, -this.facing));
+          }
           AudioManager.playNailHit();
           this.spawnDust(this.x + this.facing * 40, this.y, 15);
           this.slashHitbox = { x: this.x + this.facing * 40 - 25, y: this.y - 30, w: 70, h: 70, active: true, life: 0.22, type: 'ground_wave' };
-          this.endAttack(0.55);
+          this.endAttack(0.45);
         }
         break;
 
       case BossAttackType.AK_BLACK_SPHERE:
         if (this.stateTimer > 0.45 && this.stateTimer < 0.55) {
           this.blackSpheres.push(new AKBlackSphere(this.x, this.y - 60, px, py));
+          if (this.phase === BossPhase.PHASE_3) {
+            this.blackSpheres.push(new AKBlackSphere(this.x - this.facing * 35, this.y - 110, px, py - 40));
+          }
           AudioManager.playSound('apply');
-          this.endAttack(0.65);
+          this.endAttack(0.55);
         }
         break;
 
       case BossAttackType.AK_SPEAR_RAIN:
         if (this.stateTimer > 0.3 && this.stateTimer < 0.4) {
-          for (let i = 0; i < 6; i++) {
-            this.spearRains.push(new AKSpearRain(
-              px + (Math.random() - 0.5) * 600, 
-              50 + Math.random() * -200
-            ));
+          const spearCount = this.phase === BossPhase.PHASE_3 ? 8 : 6;
+          for (let i = 0; i < spearCount; i++) {
+            this.spearRains.push(new AKSpearRain(px + (Math.random() - 0.5) * 650, 50 + Math.random() * -200));
           }
-          this.endAttack(0.9);
+          this.endAttack(0.75);
         }
         break;
     }
@@ -736,14 +872,38 @@ export class AbsoluteKnightAI {
   private endAttack(baseCooldown: number) {
     this.comboCount++;
     this.currentAttack = BossAttackType.IDLE;
-    
-    if (this.comboCount < this.maxCombos && Math.random() < 0.75) {
-      this.attackCooldown = 0.08; // Fluid chain combo
+
+    // Alternate hovering and grounded duel windows in Phase 2/3 for dramatic variety & fair punishes
+    if (this.phase === BossPhase.PHASE_2) {
+      if (this.comboCount === 0 || Math.random() < 0.65) {
+        this.isAerialHovering = true;
+      } else {
+        this.isAerialHovering = false;
+      }
+    } else if (this.phase === BossPhase.PHASE_3) {
+      this.isAerialHovering = Math.random() < 0.78;
+    } else {
+      this.isAerialHovering = false;
+    }
+
+    const chainChance = this.phase === BossPhase.PHASE_3 ? 0.68 : this.phase === BossPhase.PHASE_2 ? 0.54 : 0.34;
+    const speedFactor = this.phase === BossPhase.PHASE_3 ? 0.72 : this.phase === BossPhase.PHASE_2 ? 0.80 : 1.05;
+
+    if (this.comboCount < this.maxCombos && Math.random() < chainChance) {
+      this.attackCooldown = this.phase === BossPhase.PHASE_3 ? 0.18 : 0.24;
     } else {
       this.comboCount = 0;
-      this.attackCooldown = baseCooldown + Math.random() * 0.35;
+      this.attackCooldown = Math.max(0.38, baseCooldown * speedFactor + 0.12 + Math.random() * 0.20);
     }
     this.isParryable = false;
+  }
+
+  private burstSphereShards(sx: number, sy: number) {
+    const baseAng = Math.random() * Math.PI * 2;
+    for (let k = 0; k < 6; k++) {
+      this.voidShards.push(new AKVoidShard(sx, sy, baseAng + (k * Math.PI * 2) / 6, 520));
+    }
+    this.spawnDust(sx, sy, 8);
   }
 
   private spawnDust(x: number, y: number, count: number = 15) {
@@ -769,567 +929,105 @@ export class AbsoluteKnightAI {
     return hx < rx + this.width && hx + hw > rx && hy < ry + this.height && hy + hh > ry;
   }
 
-  getProjectiles() {
-    return [
-      ...this.groundWaves,
-      ...this.spearRains,
-      ...this.blackSpheres
-    ];
+  override checkPlayerHazardCollisions(engine: any, isShadeInvuln: boolean): void {
+    const player = engine.player;
+    const mods = engine.modifiers;
+
+    // Body Contact (disabled during stagger so player can safely heal!)
+    if (!this.isStaggered && this.checkHit(player.x, player.y, player.w, player.h)) {
+      const knockDir = player.x < this.x ? -300 : 300;
+      DamageSystem.applyDamageToPlayer(player, 1, 'Cavaleiro Absoluto - Body Contact', knockDir, -200, mods, engine, 'boss_body');
+      engine.screenShake = 0.15;
+      if (player.x <= 20) {
+        player.x = 25;
+        this.x = Math.max(90, this.x + 40);
+      } else if (player.x + player.w >= GAME_WIDTH - 20) {
+        player.x = GAME_WIDTH - player.w - 25;
+        this.x = Math.min(GAME_WIDTH - 90, this.x - 40);
+      }
+    }
+
+    // Slash Hitbox
+    if (this.slashHitbox.active && !isShadeInvuln) {
+      const slashRect = {
+        x: this.slashHitbox.x,
+        y: this.slashHitbox.y,
+        w: this.slashHitbox.w,
+        h: this.slashHitbox.h
+      };
+      if (rectsIntersect(player, slashRect)) {
+        const clashed = ParrySystem.checkBladeClash(player, slashRect, this, engine);
+        if (!clashed) {
+          DamageSystem.applyDamageToPlayer(player, 1, 'Cavaleiro Absoluto - Nail Slash', this.facing * 350, -250, mods, engine, 'nail_slash');
+          engine.screenShake = 0.25;
+        }
+      }
+    }
+
+    // Ground Waves
+    for (const wave of this.groundWaves) {
+      if (wave.active && !isShadeInvuln && wave.checkHit(player.x, player.y, player.w, player.h)) {
+        const clashed = ParrySystem.checkBladeClash(player, { x: wave.x - 20, y: wave.y - 20, w: 40, h: 40 }, this, engine);
+        if (clashed) {
+          wave.active = false;
+        } else {
+          DamageSystem.applyDamageToPlayer(player, 1, 'Cavaleiro Absoluto - Ground Wave', wave.facing * 300, -200, mods, engine, 'ground_wave');
+          engine.screenShake = 0.2;
+        }
+      }
+    }
+
+    // Spear Rain
+    for (const spear of this.spearRains) {
+      if (spear.active && !isShadeInvuln && spear.checkHit(player.x, player.y, player.w, player.h)) {
+        DamageSystem.applyDamageToPlayer(player, 1, 'Cavaleiro Absoluto - Spear Rain', 0, -150, mods, engine, 'spear_rain');
+        engine.screenShake = 0.2;
+      }
+    }
+
+    // Black Spheres
+    for (const sphere of this.blackSpheres) {
+      if (sphere.active && !isShadeInvuln && sphere.checkHit(player.x, player.y, player.w, player.h)) {
+        DamageSystem.applyDamageToPlayer(player, 2, 'Cavaleiro Absoluto - Black Sphere', sphere.vx > 0 ? 250 : -250, -200, mods, engine, 'black_sphere');
+        engine.screenShake = 0.25;
+        this.burstSphereShards(sphere.x, sphere.y);
+        sphere.active = false;
+      }
+    }
+
+    // Burst Void Shards
+    for (const shard of this.voidShards) {
+      if (shard.active && !isShadeInvuln && shard.checkHit(player.x, player.y, player.w, player.h)) {
+        DamageSystem.applyDamageToPlayer(player, 1, 'Cavaleiro Absoluto - Void Shard', shard.vx > 0 ? 220 : -220, -180, mods, engine, 'void_shard');
+        engine.screenShake = 0.18;
+        shard.active = false;
+      }
+    }
   }
 
-  draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
-    const drawX = this.x;
-    const drawY = this.y - camY;
-
-
-    
-    // Draw projectiles
-    this.groundWaves.forEach(w => w.draw(ctx, camY));
-    this.spearRains.forEach(s => s.draw(ctx, camY));
-    this.blackSpheres.forEach(s => s.draw(ctx, camY));
-
-    // Draw particles
-    this.particles.forEach(p => p.draw(ctx));
-
-    // Render High-Visibility Pure Visual Telegraphs (No text badges, pure animation FX)
-    if (this.telegraphTimer > 0 && this.currentAttack !== BossAttackType.IDLE) {
-      ctx.save();
-      const pulse = 0.6 + Math.sin(this.stateTimer * 30) * 0.4;
-      
-      switch (this.telegraphType) {
-        case 'RUSH': {
-          // Sharp red laser trajectory guide line across the floor with pulsing energy nodes
-          ctx.save();
-          ctx.strokeStyle = `rgba(239, 68, 68, ${pulse * 0.9})`;
-          ctx.lineWidth = 3.5;
-          ctx.shadowColor = '#ef4444';
-          ctx.shadowBlur = 18;
-          ctx.setLineDash([12, 6]);
-          ctx.beginPath();
-          ctx.moveTo(this.x, this.y - 25 - camY);
-          const lineEndX = this.facing > 0 ? Math.min(GAME_WIDTH - 60, this.x + 900) : Math.max(60, this.x - 900);
-          ctx.lineTo(lineEndX, this.y - 25 - camY);
-          ctx.stroke();
-
-          // Crackling crimson sparks along the charge line
-          ctx.fillStyle = '#fca5a5';
-          for (let i = 1; i <= 6; i++) {
-            const sparkX = this.x + this.facing * (i * 110) + Math.sin(this.stateTimer * 25 + i) * 10;
-            if (sparkX > 50 && sparkX < GAME_WIDTH - 50) {
-              ctx.beginPath();
-              ctx.arc(sparkX, this.y - 25 - camY + (Math.sin(i * 3) * 6), 3.5, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-          ctx.restore();
-          break;
-        }
-        case 'SLASH': {
-          // Golden Crescent Threat Arc spinning around the blade tip
-          ctx.save();
-          ctx.strokeStyle = `rgba(250, 204, 21, ${pulse * 0.95})`;
-          ctx.lineWidth = 4;
-          ctx.shadowColor = '#eab308';
-          ctx.shadowBlur = 22;
-          ctx.beginPath();
-          ctx.arc(this.x + this.facing * 55, this.y - 45 - camY, 70, -Math.PI * 0.45, Math.PI * 0.45, this.facing < 0);
-          ctx.stroke();
-
-          // Concentrated blade glimmer spark
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(this.x + this.facing * 90, this.y - 45 - camY, 6 * pulse, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-          break;
-        }
-        case 'UPPERCUT': {
-          // Violet Rising Anti-Air Wind Vortex
-          ctx.save();
-          ctx.fillStyle = `rgba(168, 85, 247, ${pulse * 0.22})`;
-          ctx.strokeStyle = `rgba(192, 132, 252, ${pulse * 0.9})`;
-          ctx.lineWidth = 3;
-          ctx.shadowColor = '#a855f7';
-          ctx.shadowBlur = 18;
-          ctx.beginPath();
-          ctx.moveTo(this.x - 35, this.y - camY);
-          ctx.lineTo(this.x - 55, this.y - 200 - camY);
-          ctx.lineTo(this.x + 55, this.y - 200 - camY);
-          ctx.lineTo(this.x + 35, this.y - camY);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // Upward rising particle wisps
-          ctx.fillStyle = '#e9d5ff';
-          for (let p = 0; p < 4; p++) {
-            const py = this.y - camY - ((this.stateTimer * 300 + p * 50) % 200);
-            ctx.beginPath();
-            ctx.arc(this.x + (Math.sin(p * 2 + this.stateTimer * 10) * 25), py, 3, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.restore();
-          break;
-        }
-        case 'PARRY': {
-          // Crystal Cyan Hexagonal Parry Barrier shimmering
-          ctx.save();
-          ctx.strokeStyle = `rgba(56, 189, 248, ${pulse * 0.95})`;
-          ctx.lineWidth = 3;
-          ctx.shadowColor = '#38bdf8';
-          ctx.shadowBlur = 24;
-          const barrierR = 65 + Math.sin(this.stateTimer * 20) * 4;
-          ctx.beginPath();
-          for (let h = 0; h < 6; h++) {
-            const ang = (Math.PI / 3) * h + this.stateTimer * 2;
-            const hx = this.x + Math.cos(ang) * barrierR;
-            const hy = this.y - 60 - camY + Math.sin(ang) * barrierR;
-            if (h === 0) ctx.moveTo(hx, hy);
-            else ctx.lineTo(hx, hy);
-          }
-          ctx.closePath();
-          ctx.stroke();
-          ctx.restore();
-          break;
-        }
-        case 'DIVE': {
-          // Golden Vertical Drop Column to Floor with radiant ground epicenter
-          ctx.save();
-          ctx.fillStyle = `rgba(251, 191, 36, ${pulse * 0.28})`;
-          ctx.strokeStyle = `rgba(245, 158, 11, ${pulse})`;
-          ctx.lineWidth = 3;
-          ctx.shadowColor = '#f59e0b';
-          ctx.shadowBlur = 20;
-          ctx.fillRect(this.x - 45, this.y - camY - 400, 90, 450);
-          ctx.strokeRect(this.x - 45, this.y - camY - 400, 90, 450);
-
-          // Impact target ground circle
-          ctx.beginPath();
-          ctx.ellipse(this.x, this.y - camY - 5, 80, 20, 0, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-          break;
-        }
-        case 'GROUND_WAVE': {
-          // Seismic Orange Wave Arrow on Floor
-          ctx.save();
-          ctx.strokeStyle = `rgba(249, 115, 22, ${pulse})`;
-          ctx.lineWidth = 4;
-          ctx.shadowColor = '#ea580c';
-          ctx.shadowBlur = 18;
-          ctx.beginPath();
-          ctx.moveTo(this.x, this.y - camY - 10);
-          ctx.lineTo(this.x + this.facing * 220, this.y - camY - 10);
-          ctx.stroke();
-          ctx.restore();
-          break;
-        }
-        case 'VOID_SPHERE': {
-          // Swirling Violet Void Flare Singularity
-          ctx.save();
-          ctx.strokeStyle = `rgba(147, 51, 234, ${pulse})`;
-          ctx.lineWidth = 3;
-          ctx.shadowColor = '#9333ea';
-          ctx.shadowBlur = 22;
-          ctx.beginPath();
-          ctx.arc(this.x, this.y - 60 - camY, 45 + Math.sin(this.stateTimer * 20) * 10, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-          break;
-        }
-        case 'SPEAR_RAIN': {
-          // Spectral Swords descending indicator
-          ctx.save();
-          ctx.strokeStyle = `rgba(56, 189, 248, ${pulse * 0.8})`;
-          ctx.lineWidth = 2;
-          ctx.setLineDash([8, 8]);
-          for (let sp = 0; sp < 5; sp++) {
-            const spx = this.x - 200 + sp * 100;
-            ctx.beginPath();
-            ctx.moveTo(spx, 0);
-            ctx.lineTo(spx, GAME_HEIGHT);
-            ctx.stroke();
-          }
-          ctx.restore();
-          break;
-        }
-      }
-      ctx.restore();
-    }
-
-    // Render Afterimages (High Speed / Shadow Trails)
-    for (const ghost of this.afterimages) {
-      ctx.save();
-      ctx.globalAlpha = ghost.alpha * 0.45;
-      ctx.translate(ghost.x, ghost.y - camY);
-      ctx.scale(ghost.facing, 1);
-      
-      ctx.fillStyle = ghost.isShadow ? '#000000' : '#475569';
-      ctx.shadowColor = ghost.isShadow ? '#9333ea' : '#38bdf8';
-      ctx.shadowBlur = 12;
-
-      // Silhouette of Vessel
-      ctx.beginPath();
-      ctx.ellipse(0, -65, 20, 26, 0, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Horn silhouettes
-      ctx.beginPath();
-      ctx.moveTo(-12, -85);
-      ctx.quadraticCurveTo(-25, -105, -20, -120);
-      ctx.quadraticCurveTo(-10, -100, -3, -90);
-      ctx.moveTo(12, -85);
-      ctx.quadraticCurveTo(25, -105, 20, -120);
-      ctx.quadraticCurveTo(10, -100, 3, -90);
-      ctx.fill();
-
-      ctx.restore();
-    }
-
-    // Render Slash Hitbox Crescent Arc Effects
-    if (this.slashHitbox.active) {
-      ctx.save();
-      const sx = this.slashHitbox.x + this.slashHitbox.w / 2;
-      const sy = this.slashHitbox.y - camY + this.slashHitbox.h / 2;
-      const progress = 1 - (this.slashHitbox.life / 0.25);
-
-      ctx.translate(sx, sy);
-      ctx.scale(this.facing, 1);
-
-      if (this.slashHitbox.type === 'upward_strike') {
-        // Enormous Vertical Anti-Air Arc
-        ctx.fillStyle = 'rgba(248, 250, 252, 0.95)';
-        ctx.shadowColor = '#38bdf8';
-        ctx.shadowBlur = 25;
-        ctx.beginPath();
-        ctx.arc(0, 0, 85, -Math.PI * 0.7, Math.PI * 0.2, false);
-        ctx.quadraticCurveTo(0, -20, 0, 0);
-        ctx.fill();
-      } else if (this.slashHitbox.type === 'laser_dash') {
-        // Laser Dash Void Trail
-        ctx.fillStyle = 'rgba(248, 250, 252, 0.9)';
-        ctx.shadowColor = '#a855f7';
-        ctx.shadowBlur = 30;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, 90, 25, 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        // Standard Horizontal Luminous Crescent
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-        ctx.shadowColor = '#cbd5e1';
-        ctx.shadowBlur = 22;
-        ctx.beginPath();
-        ctx.arc(0, 0, 75, -Math.PI * 0.4, Math.PI * 0.4, false);
-        ctx.quadraticCurveTo(10, 0, -20, -Math.PI * 0.4);
-        ctx.fill();
-      }
-
-      ctx.restore();
-    }
-
-    ctx.save();
-    ctx.globalAlpha = this.teleportAlpha;
-    ctx.translate(drawX, drawY);
-
-    // Phase 3 Burst Animation
-    if (this.isPhase3Transforming) {
-      ctx.strokeStyle = '#a855f7';
-      ctx.lineWidth = 4 + Math.sin(this.stateTimer * 20) * 2;
-      ctx.beginPath();
-      ctx.arc(0, -this.height/2, 100 + Math.sin(this.stateTimer * 30) * 15, 0, Math.PI * 2);
-      ctx.stroke();
-      
-      for(let i = 0; i < 8; i++) {
-        ctx.beginPath();
-        const a = (Math.PI * 2 / 8) * i + this.wingAngle;
-        ctx.moveTo(Math.cos(a)*50, -this.height/2 + Math.sin(a)*50);
-        ctx.lineTo(Math.cos(a)*150, -this.height/2 + Math.sin(a)*150);
-        ctx.stroke();
-      }
-    }
-
-    // Parry Shield Animation
-    if (this.isParryable) {
-      ctx.save();
-      ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 3.5;
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 20;
-      
-      const shieldPulse = Math.sin(this.stateTimer * 25) * 6;
-      ctx.beginPath();
-      ctx.arc(0, -this.height/2, 60 + shieldPulse, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Rotating inner parry glyph lines
-      ctx.rotate(this.stateTimer * 4);
-      for (let i = 0; i < 4; i++) {
-        ctx.beginPath();
-        ctx.moveTo(0, -50);
-        ctx.lineTo(0, -65);
-        ctx.stroke();
-        ctx.rotate(Math.PI / 2);
-      }
-      ctx.restore();
-    }
-
-    // Render Void & Radiant Wings (Phases 2 & 3)
-    if (this.hasUnlockedWings) {
-      ctx.save();
-      const wingFlap = !this.isGrounded ? Math.sin(this.stateTimer * 14) * 0.45 : Math.sin(this.stateTimer * 3.5) * 0.12;
-      const wingCount = this.phase === BossPhase.PHASE_3 ? 3 : 1;
-      
-      for (let w = 0; w < wingCount; w++) {
-        const wingOffsetAngle = (w - (wingCount - 1) / 2) * 0.35;
-        // Left Wing
-        ctx.save();
-        ctx.translate(-15, -60);
-        ctx.rotate(-0.5 + wingFlap + wingOffsetAngle);
-        this.drawVoidWing(ctx, -1, this.phase === BossPhase.PHASE_3);
-        ctx.restore();
-        // Right Wing
-        ctx.save();
-        ctx.translate(15, -60);
-        ctx.rotate(0.5 - wingFlap - wingOffsetAngle);
-        this.drawVoidWing(ctx, 1, this.phase === BossPhase.PHASE_3);
-        ctx.restore();
-      }
-      ctx.restore();
-    }
-
-    // Animated Body Bobbing & Movement Tilt
-    const bodyBob = this.isGrounded ? Math.sin(this.stateTimer * 6) * 2.5 : 0;
-    const bodyTilt = this.vx !== 0 ? (this.vx > 0 ? 0.08 : -0.08) : 0;
-
-    ctx.translate(0, bodyBob);
-    ctx.rotate(bodyTilt);
-    ctx.scale(this.facing, 1); 
-
-    // Pure Stark White Silhouette Hit Flash on Damage (Entire character contour turns white for ~10-25ms)
-    if (this.whiteFlashTimer > 0) {
-      ctx.save();
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#ffffff';
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 12;
-
-      // Cloak
-      ctx.beginPath();
-      ctx.moveTo(0, -60);
-      const capeSwayFlash = (this.vx * -0.02) + Math.sin(this.stateTimer * 8) * 3;
-      ctx.quadraticCurveTo(32 + capeSwayFlash, -30, 42 + capeSwayFlash, 0);
-      ctx.lineTo(-42 + capeSwayFlash, 0);
-      ctx.quadraticCurveTo(-32 + capeSwayFlash, -30, 0, -60);
-      ctx.fill();
-
-      // Mask & Horns
-      ctx.beginPath();
-      ctx.ellipse(0, -70, 22, 28, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.moveTo(-15, -90);
-      ctx.quadraticCurveTo(-32, -112, -26, -132);
-      ctx.quadraticCurveTo(-14, -110, -5, -95);
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.moveTo(15, -90);
-      ctx.quadraticCurveTo(32, -112, 26, -132);
-      ctx.quadraticCurveTo(14, -110, 5, -95);
-      ctx.fill();
-
-      // Nail
-      ctx.lineWidth = 8;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(20, -30);
-      ctx.lineTo(95, -35);
-      ctx.stroke();
-
-      ctx.restore();
-      ctx.restore();
-      return;
-    }
-
-    // Dynamic Cloak
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.moveTo(0, -60);
-    const capeSway = (this.vx * -0.02) + Math.sin(this.stateTimer * 8) * 3;
-    ctx.quadraticCurveTo(32 + capeSway, -30, 42 + capeSway, 0);
-    ctx.lineTo(-42 + capeSway, 0);
-    ctx.quadraticCurveTo(-32 + capeSway, -30, 0, -60);
-    ctx.fill();
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-
-    // Mask / Head Structure
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.ellipse(0, -70, 22, 28, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Horns
-    ctx.beginPath();
-    ctx.moveTo(-15, -90);
-    ctx.quadraticCurveTo(-32, -112, -26, -132);
-    ctx.quadraticCurveTo(-14, -110, -5, -95);
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(15, -90);
-    ctx.quadraticCurveTo(32, -112, 26, -132);
-    ctx.quadraticCurveTo(14, -110, 5, -95);
-    ctx.fill();
-
-    // Void Eyes
-    ctx.fillStyle = '#000000';
-    ctx.beginPath();
-    ctx.ellipse(-8, -75, 6, 9, -0.2, 0, Math.PI * 2);
-    ctx.ellipse(8, -75, 6, 9, 0.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Eye Flares & Motion Trails
-    const eyeColor = this.phase === BossPhase.PHASE_3 ? '#fde047' : '#38bdf8';
-    ctx.fillStyle = eyeColor;
-    ctx.shadowColor = eyeColor;
-    ctx.shadowBlur = 10;
-    ctx.beginPath();
-    ctx.arc(-8, -75, 2.5, 0, Math.PI * 2);
-    ctx.arc(8, -75, 2.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (this.currentAttack !== BossAttackType.IDLE || Math.abs(this.vx) > 200) {
-      ctx.strokeStyle = this.phase === BossPhase.PHASE_3 ? 'rgba(250, 204, 21, 0.7)' : 'rgba(56, 189, 248, 0.7)';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(-8, -75);
-      ctx.lineTo(-24 - Math.abs(this.vx) * 0.02, -75 - Math.sin(this.stateTimer * 10) * 4);
-      ctx.moveTo(8, -75);
-      ctx.lineTo(-12 - Math.abs(this.vx) * 0.02, -75 - Math.sin(this.stateTimer * 10) * 4);
-      ctx.stroke();
-    }
-
-    // Smooth Articulated Forged Great Nail (No Snapping or Teleporting)
-    ctx.save();
-    ctx.translate(12, -45); // Hand/Shoulder anchor
-    ctx.rotate(this.bossNailAngle);
-
-    const greatBladeLen = 92;
-    const isPhase3 = this.phase === BossPhase.PHASE_3;
-
-    // Pommel & Heavy Handle
-    ctx.fillStyle = '#1e293b';
-    ctx.beginPath();
-    ctx.arc(-14, 0, 5.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillRect(-12, -3.5, 12, 7);
-
-    // Heavy Forged Crossguard
-    ctx.fillStyle = isPhase3 ? '#facc15' : '#64748b';
-    ctx.shadowColor = isPhase3 ? '#fde047' : '#94a3b8';
-    ctx.shadowBlur = 12;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 5, 16, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Great Nail Blade
-    const bladeGrad = ctx.createLinearGradient(0, -9, 0, 9);
-    if (isPhase3) {
-      bladeGrad.addColorStop(0, '#ffffff');
-      bladeGrad.addColorStop(0.3, '#fef08a');
-      bladeGrad.addColorStop(0.7, '#f59e0b');
-      bladeGrad.addColorStop(1, '#b45309');
-    } else {
-      bladeGrad.addColorStop(0, '#ffffff');
-      bladeGrad.addColorStop(0.4, '#e2e8f0');
-      bladeGrad.addColorStop(0.8, '#94a3b8');
-      bladeGrad.addColorStop(1, '#475569');
-    }
-    ctx.fillStyle = bladeGrad;
-    ctx.shadowColor = isPhase3 ? '#facc15' : '#38bdf8';
-    ctx.shadowBlur = this.slashHitbox.active ? 20 : 8;
-
-    ctx.beginPath();
-    ctx.moveTo(3, -9);
-    ctx.lineTo(greatBladeLen * 0.72, -7);
-    ctx.lineTo(greatBladeLen, 0); // Lethal spearhead tip
-    ctx.lineTo(greatBladeLen * 0.72, 7);
-    ctx.lineTo(3, 9);
-    ctx.closePath();
-    ctx.fill();
-
-    // Void / Starlight Spine Groove
-    ctx.strokeStyle = isPhase3 ? '#ffffff' : '#f8fafc';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.moveTo(4, 0);
-    ctx.lineTo(greatBladeLen * 0.78, 0);
-    ctx.stroke();
-
-    ctx.restore();
-
-    ctx.restore();
+  override draw(ctx: CanvasRenderingContext2D, camY: number = 0): void {
+    renderAbsoluteKnightBoss(ctx, this, camY);
   }
 
-  drawTelegraphBadge(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, color: string, pulse: number) {
-    ctx.save();
-    ctx.font = 'bold 13px "Cinzel", "Playfair Display", serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    
-    const textWidth = ctx.measureText(text).width;
-    const badgeW = textWidth + 24;
-    const badgeH = 26;
-
-    // Background pill
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.8;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 12 * pulse;
-
-    ctx.beginPath();
-    ctx.roundRect(x - badgeW / 2, y - badgeH / 2, badgeW, badgeH, 13);
-    ctx.fill();
-    ctx.stroke();
-
-    // Glowing alert text
-    ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 8;
-    ctx.fillText(text, x, y);
-    ctx.restore();
+  override onAttackEnd(_endedAttack: string): void {
+    this.slashHitbox.active = false;
+    this.bossNailTrail = [];
+    if (this.afterimages.length > 0 && Math.abs(this.vx) <= 200) {
+      this.afterimages = [];
+    }
+    if (this.particles.length > 16) {
+      this.particles.splice(0, this.particles.length - 16);
+    }
   }
 
-  drawVoidWing(ctx: CanvasRenderingContext2D, dir: number, isRadiant: boolean = false) {
-    ctx.save();
-    ctx.fillStyle = isRadiant ? '#0f172a' : '#1e293b';
-    ctx.strokeStyle = isRadiant ? '#fde047' : '#cbd5e1';
-    ctx.lineWidth = isRadiant ? 3 : 2.5;
-    if (isRadiant) {
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 15;
-    }
-    for (let f = 0; f < 3; f++) {
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.bezierCurveTo(dir * (35 + f * 15), -12 - f * 10, dir * (65 + f * 20), -24 - f * 15, dir * (85 + f * 25), -12 - f * 5);
-      ctx.bezierCurveTo(dir * (55 + f * 15), 6 + f * 5, dir * (25 + f * 10), 12 + f * 5, 0, 0);
-      ctx.fill();
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  destroy() {
+  override destroy(): void {
     this.groundWaves = [];
     this.spearRains = [];
     this.blackSpheres = [];
+    this.voidShards = [];
     this.afterimages = [];
     this.particles = [];
+    this.attackSelector.clear();
     this.slashHitbox = { x: 0, y: 0, w: 0, h: 0, active: false, life: 0 };
   }
 }

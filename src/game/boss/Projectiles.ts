@@ -1,4 +1,5 @@
 import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
+import { drawAdditiveGlow, drawLayeredBeam, getGlowSprite, getHorizontalGradientSprite, isLowFxMode } from '../graphics/GlowCache';
 
 export interface Particle {
   x: number;
@@ -44,16 +45,15 @@ export class BeamBurstRay {
 
   checkCollision(px: number, py: number, pRadius: number = 20): boolean {
     if (this.state !== 'firing') return false;
-    
-    // Distance from point to line segment
+
     const dx = Math.cos(this.angle);
     const dy = Math.sin(this.angle);
     const vpx = px - this.x;
     const vpy = py - this.y;
-    
+
     const proj = vpx * dx + vpy * dy;
     if (proj < 0 || proj > this.length) return false;
-    
+
     const perpDist = Math.abs(vpx * -dy + vpy * dx);
     return perpDist < (this.beamWidth / 2 + pRadius);
   }
@@ -63,43 +63,60 @@ export class BeamBurstRay {
     const startY = this.y - camY;
     const endX = startX + Math.cos(this.angle) * this.length;
     const endY = startY + Math.sin(this.angle) * this.length;
+    const lowFx = isLowFxMode();
 
     ctx.save();
     if (this.state === 'telegraph') {
       const progress = this.timer / this.telegraphTime;
-      ctx.strokeStyle = `rgba(255, 240, 180, ${0.3 + progress * 0.5})`;
+      ctx.strokeStyle = `rgba(254, 240, 138, ${0.24 + progress * 0.45})`;
       ctx.lineWidth = 2 + progress * 3;
-      ctx.setLineDash([8, 6]);
       ctx.beginPath();
       ctx.moveTo(startX, startY);
       ctx.lineTo(endX, endY);
       ctx.stroke();
+
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, startX, startY, 18 + progress * 16, '#fde047', 0.35 * progress);
+      }
     } else if (this.state === 'firing') {
       const fireProgress = 1 - (this.timer / this.fireDuration);
-      
-      // Outer intense glow
-      ctx.strokeStyle = `rgba(255, 215, 0, ${0.4 * fireProgress})`;
-      ctx.lineWidth = this.beamWidth * 1.6;
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
 
-      // Main Golden Beam
-      ctx.strokeStyle = `rgba(255, 235, 140, ${0.9 * fireProgress})`;
-      ctx.lineWidth = this.beamWidth;
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
+      if (!lowFx) {
+        drawLayeredBeam(
+          ctx,
+          startX,
+          startY,
+          endX,
+          endY,
+          this.beamWidth,
+          '#f59e0b',
+          '#fef08a',
+          '#ffffff',
+          fireProgress
+        );
+        drawAdditiveGlow(ctx, startX, startY, this.beamWidth * 1.4, '#fbbf24', fireProgress * 0.75);
+      } else {
+        ctx.strokeStyle = `rgba(255, 215, 0, ${0.4 * fireProgress})`;
+        ctx.lineWidth = this.beamWidth * 1.6;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
 
-      // Inner White Core
-      ctx.strokeStyle = `rgba(255, 255, 255, ${1 * fireProgress})`;
-      ctx.lineWidth = this.beamWidth * 0.4;
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
+        ctx.strokeStyle = `rgba(255, 235, 140, ${0.9 * fireProgress})`;
+        ctx.lineWidth = this.beamWidth;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${1 * fireProgress})`;
+        ctx.lineWidth = this.beamWidth * 0.4;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -155,6 +172,14 @@ export class RadialSword {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     if (this.timer < this.spawnDelay) return;
     const drawY = this.y - camY;
+    const lowFx = isLowFxMode();
+
+    if (!lowFx) {
+      const alpha = this.state === 'forming'
+        ? Math.min(1, (this.timer - this.spawnDelay) / this.telegraphTime) * 0.45
+        : 0.55;
+      drawAdditiveGlow(ctx, this.x, drawY, this.length * 0.72, '#facc15', alpha);
+    }
 
     ctx.save();
     ctx.translate(this.x, drawY);
@@ -162,10 +187,8 @@ export class RadialSword {
 
     if (this.state === 'forming') {
       const scale = Math.min(1, (this.timer - this.spawnDelay) / this.telegraphTime);
-      ctx.globalAlpha = scale * 0.8;
+      ctx.globalAlpha = scale * 0.85;
       ctx.fillStyle = '#fef08a';
-      ctx.shadowColor = '#eab308';
-      ctx.shadowBlur = 12;
       ctx.beginPath();
       ctx.moveTo(this.length * scale, 0);
       ctx.lineTo(-this.length * 0.3 * scale, -this.width * scale);
@@ -174,22 +197,41 @@ export class RadialSword {
       ctx.closePath();
       ctx.fill();
     } else {
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 15;
-      
-      // Sword Blade
+      // Beveled upper facet (bright white)
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.moveTo(this.length * 0.6, 0);
-      ctx.lineTo(-this.length * 0.4, -this.width * 0.6);
+      ctx.moveTo(this.length * 0.62, 0);
+      ctx.lineTo(-this.length * 0.4, -this.width * 0.62);
       ctx.lineTo(-this.length * 0.5, 0);
-      ctx.lineTo(-this.length * 0.4, this.width * 0.6);
       ctx.closePath();
       ctx.fill();
 
-      // Golden Edge Glow
-      ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 2.5;
+      // Beveled lower facet (warm gold/amber)
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(this.length * 0.62, 0);
+      ctx.lineTo(-this.length * 0.5, 0);
+      ctx.lineTo(-this.length * 0.4, this.width * 0.62);
+      ctx.closePath();
+      ctx.fill();
+
+      // Golden Edge Outline
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(this.length * 0.62, 0);
+      ctx.lineTo(-this.length * 0.4, -this.width * 0.62);
+      ctx.lineTo(-this.length * 0.5, 0);
+      ctx.lineTo(-this.length * 0.4, this.width * 0.62);
+      ctx.closePath();
+      ctx.stroke();
+
+      // Crisp inner spine glint
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-this.length * 0.44, 0);
+      ctx.lineTo(this.length * 0.55, 0);
       ctx.stroke();
     }
     ctx.restore();
@@ -241,42 +283,59 @@ export class FallingSword {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     if (this.timer < 0) return;
     const drawY = this.y - camY;
+    const lowFx = isLowFxMode();
 
     ctx.save();
     if (this.state === 'telegraph') {
       const progress = this.timer / this.telegraphDuration;
-      ctx.strokeStyle = `rgba(254, 240, 138, ${0.4 + progress * 0.5})`;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = `rgba(254, 240, 138, ${0.3 + progress * 0.45})`;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(this.x, 0);
       ctx.lineTo(this.x, GAME_HEIGHT);
       ctx.stroke();
 
-      // Top glowing indicator
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, 25, 24 * progress + 8, '#eab308', 0.6 * progress);
+      }
+
       ctx.fillStyle = '#fef08a';
-      ctx.shadowColor = '#eab308';
-      ctx.shadowBlur = 10;
       ctx.beginPath();
       ctx.arc(this.x, 25, 6 * progress, 0, Math.PI * 2);
       ctx.fill();
     } else {
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, drawY, this.length * 0.65, '#facc15', 0.5);
+      }
+
       ctx.translate(this.x, drawY);
       ctx.rotate(Math.PI / 2);
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 14;
 
+      // Beveled 2-tone blade
       ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(this.length * 0.6, 0);
+      ctx.lineTo(-this.length * 0.4, -this.width * 0.6);
+      ctx.lineTo(-this.length * 0.5, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(this.length * 0.6, 0);
+      ctx.lineTo(-this.length * 0.5, 0);
+      ctx.lineTo(-this.length * 0.4, this.width * 0.6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(this.length * 0.6, 0);
       ctx.lineTo(-this.length * 0.4, -this.width * 0.6);
       ctx.lineTo(-this.length * 0.5, 0);
       ctx.lineTo(-this.length * 0.4, this.width * 0.6);
       ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 2.5;
       ctx.stroke();
     }
     ctx.restore();
@@ -319,9 +378,7 @@ export class SwordWallEntity {
   checkCollision(px: number, py: number, pRadius: number = 18, isInvulnerable: boolean = false): boolean {
     if (!this.active) return false;
     if (isInvulnerable) return false;
-    // Check if player is near this x coordinate
     if (Math.abs(px - this.x) < (25 + pRadius)) {
-      // If player is inside the gap window, safe!
       if (py >= this.gapY - this.gapHeight / 2 && py <= this.gapY + this.gapHeight / 2) {
         return false;
       }
@@ -333,33 +390,51 @@ export class SwordWallEntity {
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
     const spacing = GAME_HEIGHT / this.swordsCount;
     const angle = this.direction === 'left' ? 0 : Math.PI;
+    const lowFx = isLowFxMode();
 
     ctx.save();
     for (let i = 0; i <= this.swordsCount; i++) {
       const sy = i * spacing;
-      // Skip if inside gap
       if (sy >= this.gapY - this.gapHeight / 2 && sy <= this.gapY + this.gapHeight / 2) {
         continue;
       }
+      const drawY = sy - camY;
+
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, drawY, 32, '#facc15', 0.42);
+      }
 
       ctx.save();
-      ctx.translate(this.x, sy - camY);
+      ctx.translate(this.x, drawY);
       ctx.rotate(angle);
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 12;
 
+      // Beveled 2-tone crystal sword
       ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(35, 0);
+      ctx.lineTo(-25, -8);
+      ctx.lineTo(-30, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(35, 0);
+      ctx.lineTo(-30, 0);
+      ctx.lineTo(-25, 8);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(35, 0);
       ctx.lineTo(-25, -8);
       ctx.lineTo(-30, 0);
       ctx.lineTo(-25, 8);
       ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 2;
       ctx.stroke();
+
       ctx.restore();
     }
     ctx.restore();
@@ -372,7 +447,7 @@ export class WallOfLightEntity {
   speed: number = 420;
   width: number = 70;
   active: boolean = true;
-  particles: { y: number; speed: number; size: number }[] = [];
+  particles: { xOffset: number; y: number; speed: number; size: number }[] = [];
 
   constructor(direction: 'left' | 'right', speed: number = 420) {
     this.direction = direction;
@@ -380,6 +455,7 @@ export class WallOfLightEntity {
     this.speed = speed;
     for (let i = 0; i < 35; i++) {
       this.particles.push({
+        xOffset: (Math.random() - 0.5) * (this.width * 0.8),
         y: Math.random() * GAME_HEIGHT,
         speed: 150 + Math.random() * 200,
         size: 3 + Math.random() * 5
@@ -412,37 +488,43 @@ export class WallOfLightEntity {
 
   checkCollision(px: number, py: number, isDashingWithInvuln: boolean = false): boolean {
     if (!this.active) return false;
-    // Player can bypass with Shade Cloak / Invulnerable dash
     if (isDashingWithInvuln) return false;
 
     return Math.abs(px - this.x) < this.width / 2 + 16;
   }
 
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
+    const lowFx = isLowFxMode();
     ctx.save();
-    const grad = ctx.createLinearGradient(
-      this.x - this.width, 0,
-      this.x + this.width, 0
-    );
-    grad.addColorStop(0, 'rgba(254, 240, 138, 0)');
-    grad.addColorStop(0.3, 'rgba(253, 224, 71, 0.45)');
-    grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.95)');
-    grad.addColorStop(0.7, 'rgba(253, 224, 71, 0.45)');
-    grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+    const wallSprite = getHorizontalGradientSprite('rad_wall_of_light', [
+      [0, 'rgba(254, 240, 138, 0)'],
+      [0.28, 'rgba(253, 224, 71, 0.45)'],
+      [0.5, 'rgba(255, 255, 255, 0.95)'],
+      [0.72, 'rgba(253, 224, 71, 0.45)'],
+      [1, 'rgba(254, 240, 138, 0)']
+    ], 128);
+    if (wallSprite) {
+      ctx.drawImage(wallSprite, this.x - this.width, -100 - camY, this.width * 2, GAME_HEIGHT + 400);
+    } else {
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.7)';
+      ctx.fillRect(this.x - this.width * 0.5, -100 - camY, this.width, GAME_HEIGHT + 400);
+    }
 
-    ctx.fillStyle = grad;
-    ctx.fillRect(this.x - this.width, -100 - camY, this.width * 2, GAME_HEIGHT + 400);
+    if (!lowFx) {
+      drawAdditiveGlow(ctx, this.x, GAME_HEIGHT * 0.5 - camY, this.width * 1.9, '#fde047', 0.35);
+    }
 
-    // Light Pillar particles
+    // Deterministic rising light particles (no random flicker per frame)
     ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = '#facc15';
-    ctx.shadowBlur = 10;
-    this.particles.forEach(p => {
-      const px = this.x + (Math.random() - 0.5) * (this.width * 0.8);
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      const px = this.x + p.xOffset;
+      const py = p.y - camY;
+      ctx.globalAlpha = 0.75;
       ctx.beginPath();
-      ctx.arc(px, p.y - camY, p.size, 0, Math.PI * 2);
+      ctx.arc(px, py, p.size, 0, Math.PI * 2);
       ctx.fill();
-    });
+    }
 
     ctx.restore();
   }
@@ -453,18 +535,19 @@ export class HomingOrb {
   y: number;
   vx: number = 0;
   vy: number = 0;
-  speed: number = 380;
-  maxTurnRate: number = 3.2; // Rad/s limit for organic curving
+  speed: number = 400;
+  maxTurnRate: number = 4.4;
   radius: number = 18;
   life: number = 0;
-  maxLife: number = 8.0;
+  maxLife: number = 7.5;
   active: boolean = true;
   trail: { x: number; y: number; alpha: number }[] = [];
 
   state: 'forming' | 'chasing' = 'forming';
-  formingTimer: number = 0.8;
+  formingDuration: number = 0.62;
+  formingTimer: number = 0.62;
 
-  constructor(x: number, y: number, initialAngle: number, speed: number = 380) {
+  constructor(x: number, y: number, initialAngle: number, speed: number = 400) {
     this.x = x;
     this.y = y;
     this.speed = speed;
@@ -483,11 +566,13 @@ export class HomingOrb {
       this.formingTimer -= dt;
       if (this.formingTimer <= 0) {
         this.state = 'chasing';
+        const aimAngle = Math.atan2(targetY - this.y, targetX - this.x);
+        this.vx = Math.cos(aimAngle) * this.speed;
+        this.vy = Math.sin(aimAngle) * this.speed;
       }
-      return true; // Don't move while forming
+      return true;
     }
 
-    // Steering toward target
     const currentAngle = Math.atan2(this.vy, this.vx);
     const targetAngle = Math.atan2(targetY - this.y, targetX - this.x);
     let angleDiff = targetAngle - currentAngle;
@@ -498,18 +583,17 @@ export class HomingOrb {
     const turn = Math.max(-this.maxTurnRate * dt, Math.min(this.maxTurnRate * dt, angleDiff));
     const newAngle = currentAngle + turn;
 
-    this.vx = Math.cos(newAngle) * this.speed;
-    this.vy = Math.sin(newAngle) * this.speed;
+    const rampedSpeed = Math.min(this.speed * 1.28, this.speed + (this.life - this.formingDuration) * 32);
+    this.vx = Math.cos(newAngle) * rampedSpeed;
+    this.vy = Math.sin(newAngle) * rampedSpeed;
 
     this.x += this.vx * dt;
     this.y += this.vy * dt;
 
-    // Trail
     this.trail.unshift({ x: this.x, y: this.y, alpha: 1 });
     if (this.trail.length > 12) this.trail.pop();
     this.trail.forEach(t => t.alpha -= dt * 3.5);
 
-    // Collision with platforms destroys orb!
     for (const plat of platforms) {
       if (this.x >= plat.x && this.x <= plat.x + plat.w &&
           this.y >= plat.y && this.y <= plat.y + plat.h) {
@@ -518,7 +602,6 @@ export class HomingOrb {
       }
     }
 
-    // Out of bounds safety
     if (this.x < -150 || this.x > GAME_WIDTH + 150 || this.y < -300 || this.y > GAME_HEIGHT + 300) {
       this.active = false;
       return false;
@@ -528,39 +611,58 @@ export class HomingOrb {
   }
 
   checkCollision(px: number, py: number, pRadius: number = 18): boolean {
-    if (!this.active) return false;
+    if (!this.active || this.state === 'forming') return false;
     return Math.hypot(px - this.x, py - this.y) < (this.radius + pRadius);
   }
 
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
+    const drawY = this.y - camY;
+    const lowFx = isLowFxMode();
+
     if (this.state === 'forming') {
       ctx.save();
-      const drawY = this.y - camY;
-      const progress = Math.max(0, 1 - this.formingTimer / 0.8);
-      ctx.globalAlpha = Math.min(1, progress * 1.2);
-      
-      // "Smoke" / forming particle effect
-      ctx.fillStyle = '#facc15';
-      ctx.shadowColor = '#eab308';
-      ctx.shadowBlur = 10 * progress;
+      const progress = Math.max(0, Math.min(1, 1 - this.formingTimer / this.formingDuration));
+      ctx.globalAlpha = Math.min(1, 0.35 + progress * 0.65);
+
+      // Shrinking golden spawn telegraph ring so player ALWAYS sees where the orb is forming
+      const outerR = this.radius * (3.2 - progress * 2.0);
+      ctx.strokeStyle = `rgba(250, 204, 21, ${0.45 + progress * 0.5})`;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      // Jitter radius for smoke effect
-      const r = this.radius * progress + (Math.random() * 8);
-      ctx.arc(this.x, drawY, r, 0, Math.PI * 2);
+      ctx.arc(this.x, drawY, Math.max(4, outerR), 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Thin warning crosshair lines
+      ctx.strokeStyle = `rgba(255, 255, 255, ${progress * 0.7})`;
+      ctx.lineWidth = 1.4;
+      const crossR = outerR * 0.65;
+      ctx.beginPath();
+      ctx.moveTo(this.x - crossR, drawY);
+      ctx.lineTo(this.x + crossR, drawY);
+      ctx.moveTo(this.x, drawY - crossR);
+      ctx.lineTo(this.x, drawY + crossR);
+      ctx.stroke();
+
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, this.x, drawY, this.radius * 2.0 * progress, '#eab308', 0.45 * progress);
+      }
+
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      const r = this.radius * progress + Math.sin(this.life * 32) * 2.8;
+      ctx.arc(this.x, drawY, Math.max(2, r), 0, Math.PI * 2);
       ctx.fill();
-      
-      // Inner darker core forming
+
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.arc(this.x, drawY, this.radius * progress * 0.5, 0, Math.PI * 2);
+      ctx.arc(this.x, drawY, Math.max(1, this.radius * progress * 0.5), 0, Math.PI * 2);
       ctx.fill();
-      
+
       ctx.restore();
       return;
     }
 
     ctx.save();
-    // Trail
     for (let i = 0; i < this.trail.length; i++) {
       const t = this.trail[i];
       if (t.alpha <= 0) continue;
@@ -570,23 +672,28 @@ export class HomingOrb {
       ctx.fill();
     }
 
-    // Orb Body
-    const drawY = this.y - camY;
-    ctx.shadowColor = '#facc15';
-    ctx.shadowBlur = 18;
+    if (!lowFx) {
+      drawAdditiveGlow(ctx, this.x, drawY, this.radius * 2.2, '#facc15', 0.55);
+    }
 
-    const grad = ctx.createRadialGradient(
-      this.x, drawY, 2,
-      this.x, drawY, this.radius
-    );
-    grad.addColorStop(0, '#ffffff');
-    grad.addColorStop(0.4, '#fef08a');
-    grad.addColorStop(0.8, '#eab308');
-    grad.addColorStop(1, 'rgba(202, 138, 4, 0)');
+    const orbSprite = getGlowSprite('#eab308', this.radius);
+    if (orbSprite) {
+      ctx.drawImage(orbSprite, this.x - this.radius, drawY - this.radius, this.radius * 2, this.radius * 2);
+    } else {
+      ctx.fillStyle = 'rgba(234, 179, 8, 0.55)';
+      ctx.beginPath();
+      ctx.arc(this.x, drawY, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    ctx.fillStyle = grad;
+    ctx.fillStyle = '#fef08a';
     ctx.beginPath();
-    ctx.arc(this.x, drawY, this.radius, 0, Math.PI * 2);
+    ctx.arc(this.x, drawY, this.radius * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(this.x, drawY, this.radius * 0.34, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
@@ -610,7 +717,6 @@ export class BigBeamLaser {
   constructor(startX: number, startY: number, targetX: number, targetY: number, pvx: number = 0, pvy: number = 0) {
     this.x = startX;
     this.y = startY;
-    // Predictive aiming calculation
     const leadTime = 0.6;
     const predictedX = targetX + pvx * leadTime;
     const predictedY = targetY + pvy * leadTime * 0.5;
@@ -622,7 +728,6 @@ export class BigBeamLaser {
   update(dt: number, currentPx: number, currentPy: number): boolean {
     this.timer += dt;
     if (this.state === 'aiming') {
-      // Smoothly track towards player while aiming
       const targetAngle = Math.atan2(currentPy - this.y, currentPx - this.x);
       let diff = targetAngle - this.angle;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -664,23 +769,24 @@ export class BigBeamLaser {
     const startY = this.y - camY;
     const endX = startX + Math.cos(this.angle) * this.length;
     const endY = startY + Math.sin(this.angle) * this.length;
+    const lowFx = isLowFxMode();
 
     ctx.save();
     if (this.state === 'aiming') {
       const prog = this.timer / this.aimDuration;
-      ctx.strokeStyle = `rgba(254, 240, 138, ${0.2 + prog * 0.4})`;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([12, 8]);
+      ctx.strokeStyle = `rgba(254, 240, 138, ${0.18 + prog * 0.36})`;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(startX, startY);
       ctx.lineTo(endX, endY);
       ctx.stroke();
     } else if (this.state === 'charging') {
       const prog = this.timer / this.chargeDuration;
-      ctx.strokeStyle = `rgba(255, 235, 140, ${0.6 + prog * 0.4})`;
+      if (!lowFx) {
+        drawAdditiveGlow(ctx, startX, startY, 36 + prog * 48, '#facc15', 0.4 + prog * 0.45);
+      }
+      ctx.strokeStyle = `rgba(255, 235, 140, ${0.65 + prog * 0.35})`;
       ctx.lineWidth = 4 + prog * 16;
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 20;
       ctx.beginPath();
       ctx.moveTo(startX, startY);
       ctx.lineTo(endX, endY);
@@ -688,29 +794,42 @@ export class BigBeamLaser {
     } else if (this.state === 'firing') {
       const fireProg = 1 - (this.timer / this.fireDuration);
 
-      // Huge aura
-      ctx.strokeStyle = `rgba(234, 179, 8, ${0.5 * fireProg})`;
-      ctx.lineWidth = this.beamWidth * 1.5;
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
+      if (!lowFx) {
+        drawLayeredBeam(
+          ctx,
+          startX,
+          startY,
+          endX,
+          endY,
+          this.beamWidth,
+          '#eab308',
+          '#fef08a',
+          '#ffffff',
+          fireProg
+        );
+        drawAdditiveGlow(ctx, startX, startY, this.beamWidth * 1.3, '#fef08a', fireProg * 0.85);
+      } else {
+        ctx.strokeStyle = `rgba(234, 179, 8, ${0.5 * fireProg})`;
+        ctx.lineWidth = this.beamWidth * 1.5;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
 
-      // Main Beam
-      ctx.strokeStyle = `rgba(254, 240, 138, ${0.9 * fireProg})`;
-      ctx.lineWidth = this.beamWidth;
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
+        ctx.strokeStyle = `rgba(254, 240, 138, ${0.9 * fireProg})`;
+        ctx.lineWidth = this.beamWidth;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
 
-      // White Hot Core
-      ctx.strokeStyle = `rgba(255, 255, 255, ${1.0 * fireProg})`;
-      ctx.lineWidth = this.beamWidth * 0.4;
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
+        ctx.strokeStyle = `rgba(255, 255, 255, ${1.0 * fireProg})`;
+        ctx.lineWidth = this.beamWidth * 0.4;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }

@@ -2,7 +2,7 @@ import { ComputedCharmModifiers } from '../../charms/types';
 import { AudioManager } from '../../audio/AudioManager';
 import { MAX_SOUL, GAME_WIDTH } from '../constants';
 import type { Player, GameEngine } from '../engine';
-import type { BossAI } from '../boss/BossAI';
+import type { BaseBoss } from '../boss/BaseBoss';
 import { BossPhase } from '../boss/types';
 
 export interface DamageResult {
@@ -159,10 +159,10 @@ export class DamageSystem {
   }
 
   /**
-   * Centralized damage handler for Absolute Radiance
+   * Centralized damage handler for all Bosses via BaseBoss
    */
   static applyDamageToBoss(
-    boss: any,
+    boss: BaseBoss,
     amount: number,
     source: string,
     isNail: boolean = true,
@@ -181,14 +181,15 @@ export class DamageSystem {
     }
 
     const prevHP = boss.health;
+    const targetName = typeof boss.getHudMetadata === 'function' ? boss.getHudMetadata().name : 'Boss';
 
     // Check Final Execution Phase
     if (boss.phase === BossPhase.FINAL_VULNERABLE || boss.vulnerableToFinish) {
       if (isNail || boss.health <= 0) {
         boss.health = 0;
         boss.triggerDefeat();
-        console.log(`[Damage] Target: Absolute Radiance | Amount: ${amount} | Previous HP: ${prevHP} | New HP: 0 | Source: ${source}`);
-        console.log(`[Death] Absolute Radiance defeated.`);
+        console.log(`[Damage] Target: ${targetName} | Amount: ${amount} | Previous HP: ${prevHP} | New HP: 0 | Source: ${source}`);
+        console.log(`[Death] ${targetName} defeated.`);
         return { applied: true, died: true, staggered: false, previousHealth: prevHP, newHealth: 0 };
       }
       return { applied: false, died: false, staggered: false, previousHealth: prevHP, newHealth: prevHP };
@@ -196,23 +197,24 @@ export class DamageSystem {
 
     // Apply Damage
     boss.health = Math.max(0, boss.health - amount);
-    boss.whiteFlashTimer = 0.08; // Ultra-fast lightweight white flash on hit
+    boss.whiteFlashTimer = 0.08;
     if (typeof boss.onTakeDamage === 'function') {
       boss.onTakeDamage(amount, engine);
     }
     const newHP = boss.health;
 
     if (engine && engine.player) {
-      engine.player.hitImpactAnimTimer = 0.12; // Player hit feedback animation
+      engine.player.hitImpactAnimTimer = 0.12;
     }
 
-    console.log(`[Damage] Target: Absolute Radiance | Amount: ${amount} | Previous HP: ${prevHP} | New HP: ${newHP} | Source: ${source}`);
+    console.log(`[Damage] Target: ${targetName} | Amount: ${amount} | Previous HP: ${prevHP} | New HP: ${newHP} | Source: ${source}`);
 
     if (engine && engine.combatFx) {
       const isSpell = source.includes('Spell') || source.includes('spell') || source.includes('dive') || source.includes('Dark');
       const isCrit = amount >= 25 || source.includes('Counter') || source.includes('Fury') || source.includes('Finisher');
       const type = isCrit ? 'crit' : (isSpell ? 'spell' : 'normal');
-      engine.combatFx.spawnDamageNumber(boss.x, boss.y - 25, amount, type);
+      const dmgNumbersOn = engine?.getVideoSettings ? engine.getVideoSettings()?.damageNumbers !== false : undefined;
+      engine.combatFx.spawnDamageNumber(boss.x, boss.y - 25, amount, type, dmgNumbersOn);
       engine.combatFx.spawnFlash(boss.x, boss.y, 90, isCrit ? 'rgba(254, 240, 138, 0.45)' : 'rgba(255, 255, 255, 0.35)');
       if (isCrit) {
         engine.combatFx.spawnShockwave(boss.x, boss.y, 110, '#fde047', '#eab308');
@@ -222,7 +224,7 @@ export class DamageSystem {
     // Check for boss death if health is 0 in standard phases
     if (boss.health <= 0) {
       boss.triggerDefeat();
-      console.log(`[Death] Absolute Radiance defeated.`);
+      console.log(`[Death] ${targetName} defeated.`);
       return { applied: true, died: true, staggered: false, previousHealth: prevHP, newHealth: 0 };
     }
 

@@ -84,14 +84,15 @@ export class GreenButterfly {
     ctx.save();
     ctx.translate(drawX, drawY);
 
-    // Glowing green aura
-    const aura = ctx.createRadialGradient(0, 0, 2, 0, 0, 18);
-    aura.addColorStop(0, '#86efac');
-    aura.addColorStop(0.5, 'rgba(74, 222, 128, 0.6)');
-    aura.addColorStop(1, 'rgba(74, 222, 128, 0)');
-    ctx.fillStyle = aura;
+    // Glowing green aura (zero per-frame gradient)
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.25)';
     ctx.beginPath();
     ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(134, 239, 172, 0.55)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, 0, Math.PI * 2);
     ctx.fill();
 
     // Wings

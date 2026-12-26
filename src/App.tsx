@@ -3,19 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { GameCanvas } from './components/GameCanvas';
+import React, { useState, useEffect, Suspense } from 'react';
 import { StartScreen } from './components/StartScreen';
-import { CustomCursorEffects } from './components/CustomCursorEffects';
-import { MenuGamepadController } from './game/MenuGamepadController';
 import { motion, AnimatePresence } from 'motion/react';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { BossManager } from './game/boss/BossRegistry';
-import { AchievementToast } from './components/Achievements/AchievementToast';
 import { AudioManager } from './audio/AudioManager';
-import { downloadGamePackage } from './utils/gameDownloader';
-import { PCInstallModal } from './components/PCInstallModal';
 import { Download, Sparkles } from 'lucide-react';
+
+const GameCanvas = React.lazy(() => import('./components/GameCanvas').then(m => ({ default: m.GameCanvas })));
+const CustomCursorEffects = React.lazy(() => import('./components/CustomCursorEffects').then(m => ({ default: m.CustomCursorEffects })));
+const MenuGamepadController = React.lazy(() => import('./game/MenuGamepadController').then(m => ({ default: m.MenuGamepadController })));
+const AchievementToast = React.lazy(() => import('./components/Achievements/AchievementToast').then(m => ({ default: m.AchievementToast })));
+const PCInstallModal = React.lazy(() => import('./components/PCInstallModal').then(m => ({ default: m.PCInstallModal })));
 
 export default function App() {
   const [view, setView] = useState<'start' | 'playing' | 'gameover' | 'victory'>('start');
@@ -71,6 +71,7 @@ export default function App() {
           }
 
           setShowPCInstallModal(true);
+          const { downloadGamePackage } = await import('./utils/gameDownloader');
           const result = await downloadGamePackage();
 
           setDownloadToast({
@@ -261,7 +262,19 @@ export default function App() {
   const [isAppFullscreen, setIsAppFullscreen] = useState(false);
 
   useEffect(() => {
+    const desktop = window.desktopAPI;
+    let unsubFullscreen: (() => void) | undefined;
+
+    if (desktop?.isElectron) {
+      desktop.isFullscreen().then((val) => setIsAppFullscreen(val)).catch(() => {});
+      unsubFullscreen = desktop.onFullscreenChange((val) => setIsAppFullscreen(val));
+    }
+
     const handleToggle = () => {
+      if (desktop?.isElectron) {
+        desktop.toggleFullscreen().then((val) => setIsAppFullscreen(val)).catch(() => {});
+        return;
+      }
       setIsAppFullscreen(prev => !prev);
       try {
         if (!document.fullscreenElement) {
@@ -272,14 +285,36 @@ export default function App() {
       } catch (e) {}
     };
 
+    const handleF11Web = (e: KeyboardEvent) => {
+      if (!desktop?.isElectron && e.key === 'F11') {
+        e.preventDefault();
+        handleToggle();
+      }
+    };
+
+    const handleBrowserFsChange = () => {
+      if (!desktop?.isElectron) {
+        setIsAppFullscreen(Boolean(document.fullscreenElement));
+      }
+    };
+
     window.addEventListener('toggle-fullscreen', handleToggle);
-    return () => window.removeEventListener('toggle-fullscreen', handleToggle);
+    window.addEventListener('keydown', handleF11Web);
+    document.addEventListener('fullscreenchange', handleBrowserFsChange);
+    return () => {
+      window.removeEventListener('toggle-fullscreen', handleToggle);
+      window.removeEventListener('keydown', handleF11Web);
+      document.removeEventListener('fullscreenchange', handleBrowserFsChange);
+      unsubFullscreen?.();
+    };
   }, []);
 
   return (
     <div className={`w-screen h-screen w-full h-[100dvh] bg-black text-slate-100 flex items-center justify-center p-0 m-0 selection:bg-slate-800 font-sans overflow-hidden ${isAppFullscreen ? 'fixed inset-0 z-[9999]' : ''}`}>
-      <CustomCursorEffects />
-      <MenuGamepadController />
+      <Suspense fallback={null}>
+        <CustomCursorEffects />
+        <MenuGamepadController />
+      </Suspense>
       <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-slate-900/40 via-black to-black pointer-events-none" />
       
       <div className="z-10 w-full h-full flex items-center justify-center">
@@ -289,12 +324,27 @@ export default function App() {
           )}
           
           {view === 'playing' && (
-            <GameCanvas 
+            <motion.div
               key="playing"
-              onGameOver={() => setView('gameover')} 
-              onVictory={() => setView('victory')} 
-              onBackToMenu={() => setView('start')}
-            />
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="w-full h-full"
+            >
+              <Suspense
+                fallback={
+                  <div className="w-full h-full flex items-center justify-center bg-[#020617] text-amber-200/80 font-serif text-sm tracking-[0.25em] uppercase select-none">
+                    Carregando Combate...
+                  </div>
+                }
+              >
+                <GameCanvas 
+                  onGameOver={() => setView('gameover')} 
+                  onVictory={() => setView('victory')} 
+                  onBackToMenu={() => setView('start')}
+                />
+              </Suspense>
+            </motion.div>
           )}
 
           {view === 'gameover' && (
@@ -380,12 +430,16 @@ export default function App() {
         </motion.div>
       )}
 
-      <PCInstallModal 
-        isOpen={showPCInstallModal} 
-        onClose={() => setShowPCInstallModal(false)} 
-      />
+      <Suspense fallback={null}>
+        {showPCInstallModal && (
+          <PCInstallModal 
+            isOpen={true} 
+            onClose={() => setShowPCInstallModal(false)} 
+          />
+        )}
 
-      <AchievementToast />
+        <AchievementToast />
+      </Suspense>
     </div>
   );
 }

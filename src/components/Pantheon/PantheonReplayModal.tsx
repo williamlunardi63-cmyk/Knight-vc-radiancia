@@ -101,12 +101,16 @@ export function PantheonReplayModal({ record, videoUrl, onClose }: PantheonRepla
 
     // Draw Boss silhouette
     ctx.save();
-    ctx.fillStyle = bossId === 'radiance' ? '#fef08a' : bossId === 'moon_lord' ? '#38bdf8' : '#f59e0b';
-    if (bossId === 'aura_eterna') ctx.fillStyle = '#f43f5e';
-    ctx.shadowColor = ctx.fillStyle;
-    ctx.shadowBlur = bossState !== 'IDLE' ? 30 : 15;
+    const bossColor = bossId === 'radiance' ? '#fef08a' : bossId === 'moon_lord' ? '#38bdf8' : bossId === 'aura_eterna' ? '#f43f5e' : '#f59e0b';
+    const bossR = bossState !== 'IDLE' ? 50 : 40;
+    ctx.fillStyle = bossColor;
+    ctx.globalAlpha = 0.2;
     ctx.beginPath();
-    ctx.arc(bossX, bossY, bossState !== 'IDLE' ? 50 : 40, 0, Math.PI * 2);
+    ctx.arc(bossX, bossY, bossR + 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(bossX, bossY, bossR, 0, Math.PI * 2);
     ctx.fill();
     
     // Boss State text indication
@@ -129,9 +133,11 @@ export function PantheonReplayModal({ record, videoUrl, onClose }: PantheonRepla
 
     // Draw Knight
     ctx.save();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.beginPath();
+    ctx.arc(knightX, knightY, action !== 'idle' ? 22 : 17, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = '#f8fafc';
-    ctx.shadowColor = '#38bdf8';
-    ctx.shadowBlur = action !== 'idle' ? 15 : 5;
     ctx.beginPath();
     ctx.arc(knightX, knightY, 14, 0, Math.PI * 2);
     ctx.fill();

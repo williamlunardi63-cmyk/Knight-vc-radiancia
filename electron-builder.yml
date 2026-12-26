@@ -1,0 +1,31 @@
+appId: com.vazioeluz.game
+productName: Vazio e Luz
+copyright: Copyright © 2026 Vazio e Luz
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - build/icon.png
+  - package.json
+asar: true
+compression: maximum
+win:
+  icon: build/icon.png
+  target:
+    - target: portable
+      arch:
+        - x64
+    - target: nsis
+      arch:
+        - x64
+portable:
+  artifactName: Vazio-e-Luz-Windows-Portable.exe
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Vazio e Luz
+  artifactName: Vazio-e-Luz-Windows-Setup.exe

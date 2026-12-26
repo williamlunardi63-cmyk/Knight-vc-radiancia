@@ -1,6 +1,7 @@
 import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
 import { Platform } from './ArenaManager';
 import { Particle } from '../engine';
+import { drawAdditiveGlow, drawGroundMist, getHorizontalGradientSprite, getVerticalGradientSprite, isLowFxMode } from '../graphics/GlowCache';
 
 export class AuraEternaArena {
   platforms: Platform[] = [];
@@ -20,11 +21,9 @@ export class AuraEternaArena {
   }
 
   private initArena() {
-    // 1. Central Grand Floating Floor (Wide enough for dramatic combat, suspended above clouds)
     const mainFloorY = GAME_HEIGHT - 55;
     const floor = { x: 80, y: mainFloorY, w: GAME_WIDTH - 160, h: 55, isMainFloor: true };
 
-    // 2. 4 Sacred Elevated Floating Platforms (Temple altars)
     const plat1 = { x: 160, y: mainFloorY - 145, w: 180, h: 22 };
     const plat2 = { x: GAME_WIDTH - 340, y: mainFloorY - 145, w: 180, h: 22 };
     const plat3 = { x: 340, y: mainFloorY - 265, w: 190, h: 22 };
@@ -33,7 +32,6 @@ export class AuraEternaArena {
     this.basePlatformPositions = [floor, plat1, plat2, plat3, plat4];
     this.platforms = this.basePlatformPositions.map(p => ({ ...p }));
 
-    // Initialize sacred god rays streaming through the temple
     for (let i = 0; i < 6; i++) {
       this.godRays.push({
         x: 120 + i * 200,
@@ -44,7 +42,6 @@ export class AuraEternaArena {
       });
     }
 
-    // Celestial embers & starlight particles
     for (let i = 0; i < 35; i++) {
       this.celestialParticles.push(new Particle(
         Math.random() * GAME_WIDTH,
@@ -63,10 +60,9 @@ export class AuraEternaArena {
     this.isPhase2 = isP2;
   }
 
-  update(dt: number, playerY?: number) {
+  update(dt: number, _playerY?: number) {
     this.time += dt;
 
-    // In Phase 2, platforms float and oscillate smoothly as per image specifications!
     if (this.isPhase2) {
       for (let i = 1; i < this.platforms.length; i++) {
         const base = this.basePlatformPositions[i];
@@ -79,7 +75,6 @@ export class AuraEternaArena {
       }
     }
 
-    // Update particles
     for (const p of this.celestialParticles) {
       p.update(dt);
       if (p.life <= 0) {
@@ -91,41 +86,50 @@ export class AuraEternaArena {
   }
 
   checkSpikeCollision(px: number, py: number, radius: number): boolean {
-    // Floor boundary check: falling into the abyss below floating temple
     if (py + radius >= GAME_HEIGHT + 10) {
       return true;
     }
     return false;
   }
 
-  breakPlatformsAt(impactX: number, impactY: number, radius: number = 100): Platform[] {
+  breakPlatformsAt(_impactX: number, _impactY: number, _radius: number = 100): Platform[] {
     return [];
   }
 
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
+    const lowFx = isLowFxMode();
     ctx.save();
 
-    // 1. Heavenly Temple Atmosphere Background (Deep Twilight Gold & Cosmic Void)
-    const bgGrad = ctx.createLinearGradient(0, -camY, 0, GAME_HEIGHT - camY);
-    if (!this.isPhase2) {
-      bgGrad.addColorStop(0, '#0c0a17');
-      bgGrad.addColorStop(0.35, '#1e162f');
-      bgGrad.addColorStop(0.75, '#2e1c38');
-      bgGrad.addColorStop(1, '#170e24');
+    // 1. Heavenly Temple Atmosphere Background (cached strip)
+    const bgKey = this.isPhase2 ? 'aura_arena_bg_p2' : 'aura_arena_bg_p1';
+    const bgSprite = getVerticalGradientSprite(
+      bgKey,
+      !this.isPhase2
+        ? [
+            [0, '#0c0a17'],
+            [0.35, '#1e162f'],
+            [0.75, '#2e1c38'],
+            [1, '#170e24']
+          ]
+        : [
+            [0, '#120b24'],
+            [0.3, '#2a1645'],
+            [0.65, '#451a3d'],
+            [0.85, '#3b1233'],
+            [1, '#1a0b1f']
+          ]
+    );
+    if (bgSprite) {
+      ctx.drawImage(bgSprite, 0, -camY, GAME_WIDTH, GAME_HEIGHT + camY);
     } else {
-      bgGrad.addColorStop(0, '#120b24');
-      bgGrad.addColorStop(0.3, '#2a1645');
-      bgGrad.addColorStop(0.65, '#451a3d');
-      bgGrad.addColorStop(0.85, '#3b1233');
-      bgGrad.addColorStop(1, '#1a0b1f');
+      ctx.fillStyle = this.isPhase2 ? '#2a1645' : '#1e162f';
+      ctx.fillRect(0, -camY, GAME_WIDTH, GAME_HEIGHT + camY);
     }
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, -camY, GAME_WIDTH, GAME_HEIGHT + camY);
 
-    // 2. Distant Temple Silhouette & Giant Sacred Windows
-    this.drawTempleArchitecture(ctx, camY);
+    // 2. Temple Architecture + Rose Window glow
+    this.drawTempleArchitecture(ctx, camY, lowFx);
 
-    // 3. Volumetric Rays of Light (Raios de Luz do Templo)
+    // 3. Volumetric God Rays
     this.drawGodRays(ctx, camY);
 
     // 4. Floating Celestial Particles
@@ -138,26 +142,39 @@ export class AuraEternaArena {
     }
     ctx.globalAlpha = 1.0;
 
-    // 5. Draw Floating Platforms
+    // Warm golden sanctuary floor mist
+    drawGroundMist(ctx, this.time, camY, GAME_HEIGHT - 55, this.isPhase2 ? '#e879f9' : '#fbbf24', 0.16);
+
+    // 5. Floating Platforms
     for (const plat of this.platforms) {
-      this.drawPlatform(ctx, plat, camY);
+      this.drawPlatform(ctx, plat, camY, lowFx);
     }
 
     ctx.restore();
   }
 
-  private drawTempleArchitecture(ctx: CanvasRenderingContext2D, camY: number) {
+  private drawTempleArchitecture(ctx: CanvasRenderingContext2D, camY: number, lowFx: boolean) {
     ctx.save();
-    // Colunas Góticas do Templo Flutuante ao fundo
     const columnCount = 7;
     const colSpacing = GAME_WIDTH / (columnCount - 1);
-    ctx.fillStyle = 'rgba(23, 14, 38, 0.65)';
+
+    const colSprite = getHorizontalGradientSprite('aura_col', [
+      [0, 'rgba(18, 11, 36, 0.75)'],
+      [0.5, 'rgba(46, 28, 56, 0.55)'],
+      [1, 'rgba(18, 11, 36, 0.75)']
+    ], 36);
 
     for (let i = 0; i < columnCount; i++) {
       const colX = i * colSpacing;
-      // Pillar shaft
-      ctx.fillRect(colX - 18, -camY, 36, GAME_HEIGHT);
+      if (colSprite) {
+        ctx.drawImage(colSprite, colX - 18, -camY, 36, GAME_HEIGHT);
+      } else {
+        ctx.fillStyle = 'rgba(32, 20, 48, 0.65)';
+        ctx.fillRect(colX - 18, -camY, 36, GAME_HEIGHT);
+      }
+
       // Capital crown
+      ctx.fillStyle = 'rgba(23, 14, 38, 0.8)';
       ctx.beginPath();
       ctx.moveTo(colX - 30, 90 - camY);
       ctx.lineTo(colX + 30, 90 - camY);
@@ -166,12 +183,18 @@ export class AuraEternaArena {
       ctx.closePath();
       ctx.fill();
 
-      // Gothic pointed arch connecting pillars
+      // Double Gothic pointed arches with gold filigree
       if (i < columnCount - 1) {
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.08)';
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.12)';
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.arc(colX + colSpacing / 2, 170 - camY, colSpacing * 0.45, Math.PI, 0);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(233, 213, 255, 0.08)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(colX + colSpacing / 2, 170 - camY, colSpacing * 0.36, Math.PI, 0);
         ctx.stroke();
       }
     }
@@ -179,10 +202,20 @@ export class AuraEternaArena {
     // Grand Rose Window in the center of the temple
     const centerX = GAME_WIDTH / 2;
     const centerY = 190 - camY;
-    ctx.strokeStyle = 'rgba(254, 240, 138, 0.12)';
-    ctx.lineWidth = 2;
+    if (!lowFx) {
+      drawAdditiveGlow(ctx, centerX, centerY, 175, this.isPhase2 ? '#e879f9' : '#fbbf24', 0.25);
+    }
+
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.16)';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(centerX, centerY, 110, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.12)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, 74, 0, Math.PI * 2);
     ctx.stroke();
 
     for (let a = 0; a < 8; a++) {
@@ -197,16 +230,11 @@ export class AuraEternaArena {
 
   private drawGodRays(ctx: CanvasRenderingContext2D, camY: number) {
     ctx.save();
+    ctx.fillStyle = '#fde047';
     for (const ray of this.godRays) {
       const wave = Math.sin(this.time * ray.speed + ray.x) * 0.05;
-      const alpha = ray.alpha + wave;
-
-      const grad = ctx.createLinearGradient(ray.x, -camY, ray.x + 80, GAME_HEIGHT - camY);
-      grad.addColorStop(0, `rgba(254, 240, 138, ${alpha * 1.5})`);
-      grad.addColorStop(0.4, `rgba(251, 191, 36, ${alpha})`);
-      grad.addColorStop(1, 'rgba(251, 191, 36, 0)');
-
-      ctx.fillStyle = grad;
+      const alpha = Math.max(0.02, ray.alpha + wave) * 0.55;
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
       ctx.moveTo(ray.x, -camY);
       ctx.lineTo(ray.x + ray.width * 0.5, -camY);
@@ -218,22 +246,40 @@ export class AuraEternaArena {
     ctx.restore();
   }
 
-  private drawPlatform(ctx: CanvasRenderingContext2D, plat: Platform, camY: number) {
+  private drawPlatform(ctx: CanvasRenderingContext2D, plat: Platform, camY: number, lowFx: boolean) {
     const drawY = plat.y - camY;
 
     ctx.save();
-    // Platform drop shadow
+    if (!lowFx && !plat.isMainFloor) {
+      drawAdditiveGlow(ctx, plat.x + plat.w * 0.5, drawY + plat.h * 0.5, plat.w * 0.45, '#fbbf24', 0.22);
+    }
+
     ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
     ctx.fillRect(plat.x + 8, drawY + 12, plat.w - 16, plat.h);
 
-    // Marble Stone Body
-    const stoneGrad = ctx.createLinearGradient(0, drawY, 0, drawY + plat.h);
-    stoneGrad.addColorStop(0, '#f8fafc');
-    stoneGrad.addColorStop(0.2, '#e2e8f0');
-    stoneGrad.addColorStop(0.7, '#64748b');
-    stoneGrad.addColorStop(1, '#1e293b');
-    ctx.fillStyle = stoneGrad;
-    ctx.fillRect(plat.x, drawY, plat.w, plat.h);
+    const stoneSprite = getVerticalGradientSprite('aura_stone_plat', [
+      [0, '#f8fafc'],
+      [0.2, '#e2e8f0'],
+      [0.7, '#64748b'],
+      [1, '#1e293b']
+    ]);
+    if (stoneSprite) {
+      ctx.drawImage(stoneSprite, plat.x, drawY, plat.w, plat.h);
+    } else {
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(plat.x, drawY, plat.w, plat.h);
+    }
+
+    // Temple marble stone seams
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.38)';
+    ctx.lineWidth = 1.5;
+    const blockStep = plat.isMainFloor ? 88 : 58;
+    for (let bx = plat.x + blockStep; bx < plat.x + plat.w - 12; bx += blockStep) {
+      ctx.beginPath();
+      ctx.moveTo(bx, drawY + 3);
+      ctx.lineTo(bx, drawY + plat.h);
+      ctx.stroke();
+    }
 
     // Golden Rim / Trim
     ctx.strokeStyle = this.isPhase2 ? '#fbbf24' : '#facc15';
@@ -243,8 +289,8 @@ export class AuraEternaArena {
     ctx.lineTo(plat.x + plat.w, drawY);
     ctx.stroke();
 
-    // Sacred Inscription Runes along the platform
-    ctx.fillStyle = this.isPhase2 ? 'rgba(251, 191, 36, 0.7)' : 'rgba(245, 158, 11, 0.45)';
+    // Sacred Inscription Runes
+    ctx.fillStyle = this.isPhase2 ? 'rgba(251, 191, 36, 0.72)' : 'rgba(245, 158, 11, 0.48)';
     const runeCount = Math.floor(plat.w / 45);
     for (let r = 0; r < runeCount; r++) {
       const rx = plat.x + 20 + r * 45;
@@ -252,10 +298,10 @@ export class AuraEternaArena {
       ctx.fillRect(rx + 2, drawY + 10, 4, 6);
     }
 
-    // Glowing base underside (floating crystals beneath)
+    // Floating crystal underside
     if (!plat.isMainFloor) {
       const crystalPulse = 0.5 + Math.sin(this.time * 2 + plat.x) * 0.3;
-      ctx.fillStyle = `rgba(251, 191, 36, ${crystalPulse * 0.6})`;
+      ctx.fillStyle = `rgba(251, 191, 36, ${crystalPulse * 0.65})`;
       ctx.beginPath();
       ctx.moveTo(plat.x + plat.w * 0.35, drawY + plat.h);
       ctx.lineTo(plat.x + plat.w * 0.5, drawY + plat.h + 16);

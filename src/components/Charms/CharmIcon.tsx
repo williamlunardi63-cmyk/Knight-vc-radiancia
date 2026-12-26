@@ -8,7 +8,7 @@ interface CharmIconProps {
   glow?: boolean;
 }
 
-export function CharmIcon({ charm, size = 48, className = '', glow = false }: CharmIconProps) {
+export const CharmIcon = React.memo(function CharmIcon({ charm, size = 48, className = '', glow = false }: CharmIconProps) {
   const p = charm.palette;
 
   // Custom vector drawing for all unique charms
@@ -533,24 +533,19 @@ export function CharmIcon({ charm, size = 48, className = '', glow = false }: Ch
         viewBox="0 0 48 48"
         width={size}
         height={size}
-        className={`w-full h-full transition-transform duration-300 ${
-          glow 
-            ? 'scale-110 drop-shadow-[0_0_8px_rgba(125,211,252,0.6)]' 
-            : 'drop-shadow-[0_4px_6px_rgba(0,0,0,0.8)]'
+        className={`w-full h-full transition-transform duration-200 ${
+          glow ? 'scale-105' : ''
         }`}
       >
-        <defs>
-          <filter id={`glow-${charm.id}`} x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3" result="blur" />
-            <feComposite in="SourceGraphic" in2="blur" operator="over" />
-          </filter>
-        </defs>
-        {/* Adds a very subtle glossy overlay to all charms automatically */}
+        {/* Crisp glossy highlight without heavy SVG blur filters */}
         <g>
+          {glow && (
+            <circle cx="24" cy="24" r="20.5" fill="none" stroke={p.primary} strokeWidth="1.5" opacity="0.7" />
+          )}
           {renderArt()}
           <path d="M 12 12 Q 24 6 36 12 Q 30 20 12 20 Z" fill="rgba(255,255,255,0.1)" />
         </g>
       </svg>
     </div>
   );
-}
+});

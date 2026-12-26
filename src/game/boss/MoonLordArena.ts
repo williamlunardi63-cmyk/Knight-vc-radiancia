@@ -1,6 +1,7 @@
 import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
 import { Platform } from './ArenaManager';
 import { Particle } from '../engine';
+import { drawAdditiveGlow, drawGroundMist, getVerticalGradientSprite, isLowFxMode } from '../graphics/GlowCache';
 
 export class MoonLordArena {
   platforms: Platform[] = [];
@@ -19,11 +20,9 @@ export class MoonLordArena {
   }
 
   private initArena() {
-    // 1. Central Cosmic Luminite Base Floor
     const mainFloorY = GAME_HEIGHT - 55;
     const floor = { x: 40, y: mainFloorY, w: GAME_WIDTH - 80, h: 55, isMainFloor: true };
 
-    // 2. Floating Luminite Celestial Bricks
     const plat1 = { x: 140, y: mainFloorY - 150, w: 190, h: 22 };
     const plat2 = { x: GAME_WIDTH - 330, y: mainFloorY - 150, w: 190, h: 22 };
     const plat3 = { x: 380, y: mainFloorY - 260, w: 200, h: 22 };
@@ -32,7 +31,6 @@ export class MoonLordArena {
     this.basePlatformPositions = [floor, plat1, plat2, plat3, plat4];
     this.platforms = this.basePlatformPositions.map(p => ({ ...p }));
 
-    // Generate distant celestial nebula stars
     for (let i = 0; i < 45; i++) {
       this.nebulaStars.push({
         x: Math.random() * GAME_WIDTH,
@@ -43,7 +41,6 @@ export class MoonLordArena {
       });
     }
 
-    // Cosmic stardust particles
     for (let i = 0; i < 30; i++) {
       this.cosmicParticles.push(new Particle(
         Math.random() * GAME_WIDTH,
@@ -61,7 +58,6 @@ export class MoonLordArena {
   update(dt: number) {
     this.time += dt;
 
-    // Gentle levitation for floating luminite bricks
     for (let i = 1; i < this.platforms.length; i++) {
       const base = this.basePlatformPositions[i];
       const offset = Math.sin(this.time * 1.8 + i * 1.5) * 6;
@@ -85,24 +81,30 @@ export class MoonLordArena {
     return false;
   }
 
-  breakPlatformsAt(impactX: number, impactY: number, radius: number = 100): Platform[] {
+  breakPlatformsAt(_impactX: number, _impactY: number, _radius: number = 100): Platform[] {
     return [];
   }
 
   draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
+    const lowFx = isLowFxMode();
     ctx.save();
 
-    // 1. Deep Cosmic Celestial Void (Terraria Space Backdrop)
-    const bgGrad = ctx.createLinearGradient(0, -camY, 0, GAME_HEIGHT - camY);
-    bgGrad.addColorStop(0, '#010408');
-    bgGrad.addColorStop(0.3, '#03141c');
-    bgGrad.addColorStop(0.7, '#06262b');
-    bgGrad.addColorStop(1, '#020b12');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, -camY, GAME_WIDTH, GAME_HEIGHT + camY);
+    // 1. Deep Cosmic Celestial Void (cached strip)
+    const bgSprite = getVerticalGradientSprite('moon_lord_bg', [
+      [0, '#010408'],
+      [0.3, '#03141c'],
+      [0.7, '#06262b'],
+      [1, '#020b12']
+    ]);
+    if (bgSprite) {
+      ctx.drawImage(bgSprite, 0, -camY, GAME_WIDTH, GAME_HEIGHT + camY);
+    } else {
+      ctx.fillStyle = '#03141c';
+      ctx.fillRect(0, -camY, GAME_WIDTH, GAME_HEIGHT + camY);
+    }
 
-    // 2. Distant Celestial Moon & Cosmic Ring Silhouette
-    this.drawCelestialMoon(ctx, camY);
+    // 2. Distant Celestial Moon & Constellation Silhouette
+    this.drawCelestialMoon(ctx, camY, lowFx);
 
     // 3. Twinkling Nebula Stars
     ctx.fillStyle = '#67e8f9';
@@ -125,35 +127,49 @@ export class MoonLordArena {
     }
     ctx.globalAlpha = 1.0;
 
-    // 5. Draw Platforms
+    // Luminite teal ground mist
+    drawGroundMist(ctx, this.time, camY, GAME_HEIGHT - 55, '#00f5d4', 0.18);
+
+    // 5. Platforms
     for (const plat of this.platforms) {
-      this.drawPlatform(ctx, plat, camY);
+      this.drawPlatform(ctx, plat, camY, lowFx);
     }
 
     ctx.restore();
   }
 
-  private drawCelestialMoon(ctx: CanvasRenderingContext2D, camY: number) {
+  private drawCelestialMoon(ctx: CanvasRenderingContext2D, camY: number, lowFx: boolean) {
     ctx.save();
     const moonX = GAME_WIDTH * 0.78;
     const moonY = 160 - camY;
     const moonRadius = 90;
 
-    // Outer soft phantasmal cyan glow
-    const glowGrad = ctx.createRadialGradient(moonX, moonY, moonRadius * 0.5, moonX, moonY, moonRadius * 2.2);
-    glowGrad.addColorStop(0, 'rgba(0, 245, 212, 0.18)');
-    glowGrad.addColorStop(0.6, 'rgba(13, 148, 136, 0.06)');
-    glowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = glowGrad;
-    ctx.beginPath();
-    ctx.arc(moonX, moonY, moonRadius * 2.2, 0, Math.PI * 2);
-    ctx.fill();
+    if (!lowFx) {
+      drawAdditiveGlow(ctx, moonX, moonY, moonRadius * 2.2, '#00f5d4', 0.25);
+    }
 
-    // Minimalist celestial moon silhouette
-    ctx.fillStyle = 'rgba(6, 38, 43, 0.85)';
+    // Minimalist celestial moon body with crater shading (zero per-frame radial gradient)
+    ctx.fillStyle = '#041f25';
     ctx.beginPath();
     ctx.arc(moonX, moonY, moonRadius, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = 'rgba(13, 148, 136, 0.35)';
+    ctx.beginPath();
+    ctx.arc(moonX - 10, moonY - 10, moonRadius * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle lunar craters
+    ctx.fillStyle = 'rgba(0, 245, 212, 0.08)';
+    for (const crater of [
+      { dx: -25, dy: -15, r: 16 },
+      { dx: 20, dy: 25, r: 22 },
+      { dx: 12, dy: -35, r: 11 }
+    ]) {
+      ctx.beginPath();
+      ctx.arc(moonX + crater.dx, moonY + crater.dy, crater.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Luminous lunar crescent ring
     ctx.strokeStyle = '#00f5d4';
@@ -162,7 +178,7 @@ export class MoonLordArena {
     ctx.arc(moonX, moonY, moonRadius, -0.4 * Math.PI, 0.8 * Math.PI);
     ctx.stroke();
 
-    // Distant cosmic pillars / constellations
+    // Distant cosmic pillars & constellation lines
     ctx.strokeStyle = 'rgba(0, 245, 212, 0.08)';
     ctx.lineWidth = 1.5;
     for (let i = 0; i < 6; i++) {
@@ -176,22 +192,40 @@ export class MoonLordArena {
     ctx.restore();
   }
 
-  private drawPlatform(ctx: CanvasRenderingContext2D, plat: Platform, camY: number) {
+  private drawPlatform(ctx: CanvasRenderingContext2D, plat: Platform, camY: number, lowFx: boolean) {
     const drawY = plat.y - camY;
 
     ctx.save();
-    // Drop shadow
+    if (!lowFx && !plat.isMainFloor) {
+      drawAdditiveGlow(ctx, plat.x + plat.w * 0.5, drawY + plat.h * 0.5, plat.w * 0.45, '#00f5d4', 0.2);
+    }
+
     ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
     ctx.fillRect(plat.x + 6, drawY + 10, plat.w - 12, plat.h);
 
-    // Luminite Celestial Stone Gradient
-    const stoneGrad = ctx.createLinearGradient(0, drawY, 0, drawY + plat.h);
-    stoneGrad.addColorStop(0, '#134e4a');
-    stoneGrad.addColorStop(0.3, '#0f2f38');
-    stoneGrad.addColorStop(0.8, '#04171d');
-    stoneGrad.addColorStop(1, '#020b0e');
-    ctx.fillStyle = stoneGrad;
-    ctx.fillRect(plat.x, drawY, plat.w, plat.h);
+    const stoneSprite = getVerticalGradientSprite('moon_stone_plat', [
+      [0, '#134e4a'],
+      [0.3, '#0f2f38'],
+      [0.8, '#04171d'],
+      [1, '#020b0e']
+    ]);
+    if (stoneSprite) {
+      ctx.drawImage(stoneSprite, plat.x, drawY, plat.w, plat.h);
+    } else {
+      ctx.fillStyle = '#0f2f38';
+      ctx.fillRect(plat.x, drawY, plat.w, plat.h);
+    }
+
+    // Luminite masonry brick joints
+    ctx.strokeStyle = 'rgba(0, 245, 212, 0.16)';
+    ctx.lineWidth = 1.5;
+    const step = plat.isMainFloor ? 84 : 56;
+    for (let bx = plat.x + step; bx < plat.x + plat.w - 10; bx += step) {
+      ctx.beginPath();
+      ctx.moveTo(bx, drawY + 2);
+      ctx.lineTo(bx, drawY + plat.h);
+      ctx.stroke();
+    }
 
     // Glowing Cyan Luminite Rim
     ctx.strokeStyle = '#00f5d4';

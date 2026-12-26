@@ -1,17 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { ControlsMenu } from './ControlsMenu';
-import { GamepadMenu } from './GamepadMenu';
-import { CharmMenu } from './Charms/CharmMenu';
-import { MobileSettingsMenu } from './MobileSettingsMenu';
-import { BossSelectionMenu } from './BossSelectionMenu';
-import { SettingsMenu } from './SettingsMenu';
-import { PantheonLeaderboardModal } from './Pantheon/PantheonLeaderboardModal';
-import { PantheonAuthModal } from './Pantheon/PantheonAuthModal';
-import { UpdatesModal } from './UpdatesModal';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
+import { motion } from 'motion/react';
 import { AudioManager } from '../audio/AudioManager';
-import { Sparkles, Sliders, Play, Smartphone, Monitor, Maximize, Settings2, Gamepad2, Swords, ChevronRight, Volume2, Keyboard, Download, FolderDown, Flame, Trophy, ShieldCheck, User, LogOut, Info, Laptop } from 'lucide-react';
-import { downloadGamePackage } from '../utils/gameDownloader';
+import { Sparkles, Sliders, Play, Smartphone, Monitor, Maximize, Settings2, Gamepad2, Swords, ChevronRight, Keyboard, Download, Flame, Trophy, User, LogOut, Info, Power } from 'lucide-react';
 import { detectPlatform, PlatformDetection } from '../utils/platformDetection';
 import { CharmManager } from '../charms/manager';
 import { SettingsManager, isTouchDevice } from '../game/settings';
@@ -19,27 +9,41 @@ import { GamepadSystem, ConnectedGamepadInfo } from '../game/gamepadManager';
 import { BossManager } from '../game/boss/BossRegistry';
 import { PantheonManager } from '../game/pantheon/PantheonManager';
 import { AccountManager } from '../game/pantheon/AccountManager';
-import { AchievementsModal } from './Achievements/AchievementsModal';
+
+const ControlsMenu = React.lazy(() => import('./ControlsMenu').then(m => ({ default: m.ControlsMenu })));
+const GamepadMenu = React.lazy(() => import('./GamepadMenu').then(m => ({ default: m.GamepadMenu })));
+const CharmMenu = React.lazy(() => import('./Charms/CharmMenu').then(m => ({ default: m.CharmMenu })));
+const MobileSettingsMenu = React.lazy(() => import('./MobileSettingsMenu').then(m => ({ default: m.MobileSettingsMenu })));
+const BossSelectionMenu = React.lazy(() => import('./BossSelectionMenu').then(m => ({ default: m.BossSelectionMenu })));
+const SettingsMenu = React.lazy(() => import('./SettingsMenu').then(m => ({ default: m.SettingsMenu })));
+const PantheonLeaderboardModal = React.lazy(() => import('./Pantheon/PantheonLeaderboardModal').then(m => ({ default: m.PantheonLeaderboardModal })));
+const PantheonAuthModal = React.lazy(() => import('./Pantheon/PantheonAuthModal').then(m => ({ default: m.PantheonAuthModal })));
+const UpdatesModal = React.lazy(() => import('./UpdatesModal').then(m => ({ default: m.UpdatesModal })));
+const AchievementsModal = React.lazy(() => import('./Achievements/AchievementsModal').then(m => ({ default: m.AchievementsModal })));
+
+type MenuScreen =
+  | 'main'
+  | 'boss_selection'
+  | 'leaderboard'
+  | 'charms'
+  | 'settings'
+  | 'controls'
+  | 'gamepad'
+  | 'updates'
+  | 'achievements'
+  | 'auth'
+  | 'mobile_settings'
+  | 'controller_prompt';
 
 export function StartScreen({ onStart }: { onStart: () => void; key?: string }) {
-  const [showSettings, setShowSettings] = useState(false);
-  const [showOptionsMenu, setShowOptionsMenu] = useState(false);
-  const [showGamepadMenu, setShowGamepadMenu] = useState(false);
-  const [showMobileSettings, setShowMobileSettings] = useState(false);
-  const [showCharms, setShowCharms] = useState(false);
-  const [showBossSelection, setShowBossSelection] = useState(false);
-  const [showLeaderboard, setShowLeaderboard] = useState(false);
-  const [showUpdates, setShowUpdates] = useState(false);
-  const [showAchievements, setShowAchievements] = useState(false);
-  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [activeSubmenu, setActiveSubmenu] = useState<MenuScreen>('main');
   const [isJustLoginModal, setIsJustLoginModal] = useState(false);
   const [currentUser, setCurrentUser] = useState(() => AccountManager.getCurrentUser());
   const [equippedCount, setEquippedCount] = useState(CharmManager.getState().equipped.length);
-  const [touchEnabled, setTouchEnabled] = useState(SettingsManager.load().touchControls);
+  const [touchEnabled, setTouchEnabled] = useState(() => SettingsManager.load().touchControls);
   const [detectedGamepads, setDetectedGamepads] = useState<ConnectedGamepadInfo[]>([]);
-  const [showControllerPrompt, setShowControllerPrompt] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [platformInfo, setPlatformInfo] = useState<PlatformDetection>(() => detectPlatform());
+  const [_platformInfo, setPlatformInfo] = useState<PlatformDetection>(() => detectPlatform());
   const menuButtonsRef = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
@@ -55,6 +59,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
   }, []);
 
   useEffect(() => {
+    if (activeSubmenu !== 'main') return;
     let lastDirTime = 0;
     let prevButtons: boolean[] = [];
 
@@ -97,7 +102,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
     }, 100);
 
     return () => clearInterval(interval);
-  }, [selectedIndex, touchEnabled]);
+  }, [activeSubmenu, selectedIndex, touchEnabled]);
 
   const toggleTouchControls = () => {
     const settings = SettingsManager.load();
@@ -122,17 +127,17 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
 
   const handleStartPantheon = () => {
     AudioManager.playSound('select');
-    const currentUser = AccountManager.getCurrentUser();
-    if (currentUser) {
-      executeStartPantheon(currentUser.username);
+    const user = AccountManager.getCurrentUser();
+    if (user) {
+      executeStartPantheon(user.username);
     } else {
       setIsJustLoginModal(false);
-      setShowAuthModal(true);
+      setActiveSubmenu('auth');
     }
   };
 
   const executeStartPantheon = (username?: string) => {
-    setShowAuthModal(false);
+    setActiveSubmenu('main');
     if (username) {
       AccountManager.setCurrentUser(username);
     } else {
@@ -152,8 +157,11 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
       (window as any).Achievements.onMenuEntered();
     }
     AudioManager.playMenuMusic();
-    const unsub = CharmManager.subscribe((state) => {
+    const unsubCharms = CharmManager.subscribe((state) => {
       setEquippedCount(state.equipped.length);
+    });
+    const unsubSettings = SettingsManager.subscribe((s) => {
+      setTouchEnabled(s.touchControls);
     });
 
     const handleAccountChange = () => {
@@ -168,7 +176,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
       const settings = SettingsManager.load();
       // If no active controller saved yet, show prompt
       if (!settings.gamepadSettings?.activeControllerId) {
-        setShowControllerPrompt(true);
+        setActiveSubmenu('controller_prompt');
       }
     }
 
@@ -181,7 +189,8 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
     window.addEventListener('gamepaddisconnected', handleGpConnected);
 
     return () => {
-      unsub();
+      unsubCharms();
+      unsubSettings();
       window.removeEventListener('account-changed', handleAccountChange);
       window.removeEventListener('gamepadconnected', handleGpConnected);
       window.removeEventListener('gamepaddisconnected', handleGpConnected);
@@ -194,7 +203,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
       AccountManager.setCurrentUser(null);
     } else {
       setIsJustLoginModal(true);
-      setShowAuthModal(true);
+      setActiveSubmenu('auth');
     }
   };
 
@@ -202,7 +211,9 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
 
   return (
     <>
-      <div className="absolute top-4 right-4 z-20">
+      {activeSubmenu === 'main' && (
+        <>
+          <div className="absolute top-4 right-4 z-20">
         <button
           onClick={handleAuthButtonClick}
           className="flex items-center gap-2 px-4 py-2 bg-slate-900/80 hover:bg-slate-800 border border-slate-700/60 hover:border-amber-500/50 rounded-full text-sm font-serif transition-all backdrop-blur-sm group shadow-[0_0_15px_rgba(0,0,0,0.5)]"
@@ -274,7 +285,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               </div>
 
               <button
-                onClick={() => { AudioManager.playSound('select'); setShowLeaderboard(true); }}
+                onClick={() => { AudioManager.playSound('select'); setActiveSubmenu('leaderboard'); }}
                 className="px-3 py-1.5 rounded-xl bg-slate-950/80 hover:bg-amber-950/80 border border-amber-500/40 text-amber-300 hover:text-amber-200 transition-all flex items-center gap-1.5 shrink-0 text-xs font-serif"
                 title="Ver Placar de Líderes"
               >
@@ -311,7 +322,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
             {/* Boss Selection Card */}
             <button 
               ref={el => menuButtonsRef.current[1] = el}
-              onClick={() => setShowBossSelection(true)}
+              onClick={() => setActiveSubmenu('boss_selection')}
               className={`flex items-center justify-between p-3.5 text-left font-serif rounded-xl border border-amber-500/30 bg-slate-950/60 hover:bg-amber-950/40 hover:border-amber-400/60 transition-all duration-200 backdrop-blur-sm group ${selectedIndex === 1 ? 'ring-2 ring-cyan-400 bg-amber-950/50 border-amber-400' : ''}`}
             >
               <div className="flex items-center gap-3 overflow-hidden">
@@ -329,7 +340,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
             {/* Charms Card */}
             <button 
               ref={el => menuButtonsRef.current[2] = el}
-              onClick={() => setShowCharms(true)}
+              onClick={() => setActiveSubmenu('charms')}
               className={`flex items-center justify-between p-3.5 text-left font-serif rounded-xl border border-sky-500/30 bg-slate-950/60 hover:bg-sky-950/40 hover:border-sky-400/60 transition-all duration-200 backdrop-blur-sm group ${selectedIndex === 2 ? 'ring-2 ring-cyan-400 bg-sky-950/50 border-sky-400' : ''}`}
             >
               <div className="flex items-center gap-3 overflow-hidden">
@@ -356,7 +367,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
             <div className={`grid ${isTouchDevice() ? 'grid-cols-2 sm:grid-cols-7' : 'grid-cols-2 sm:grid-cols-6'} gap-2.5 w-full`}>
               {/* Conquistas */}
               <button 
-                onClick={() => setShowAchievements(true)}
+                onClick={() => setActiveSubmenu('achievements')}
                 className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-amber-500/40 bg-amber-950/20 hover:bg-amber-950/40 hover:border-amber-400 text-amber-300 hover:text-amber-100 transition-all duration-200`}
               >
                 <Trophy className="w-4 h-4 mb-1.5 text-amber-400" />
@@ -366,7 +377,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               {/* Updates / News */}
               <button 
                 ref={el => menuButtonsRef.current[10] = el}
-                onClick={() => setShowUpdates(true)}
+                onClick={() => setActiveSubmenu('updates')}
                 className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-blue-500/40 bg-blue-950/20 hover:bg-blue-950/40 hover:border-blue-400 text-blue-300 hover:text-blue-100 transition-all duration-200 ${selectedIndex === 10 ? 'ring-2 ring-blue-400 bg-blue-900/50 text-white' : ''}`}
               >
                 <Info className="w-4 h-4 mb-1.5 text-blue-400" />
@@ -376,7 +387,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               {/* Settings (Audio, Video, Graphics, Effects) */}
               <button 
                 ref={el => menuButtonsRef.current[3] = el}
-                onClick={() => setShowOptionsMenu(true)}
+                onClick={() => setActiveSubmenu('settings')}
                 className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-amber-500/40 bg-amber-950/20 hover:bg-amber-950/40 hover:border-amber-400 text-amber-300 hover:text-amber-100 transition-all duration-200 ${selectedIndex === 3 ? 'ring-2 ring-amber-400 bg-amber-900/50 text-white' : ''}`}
               >
                 <Sliders className="w-4 h-4 mb-1.5 text-amber-400" />
@@ -386,7 +397,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               {/* Keyboard */}
               <button 
                 ref={el => menuButtonsRef.current[4] = el}
-                onClick={() => setShowSettings(true)}
+                onClick={() => setActiveSubmenu('controls')}
                 className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-slate-800 bg-slate-950/50 hover:bg-slate-900 hover:border-slate-700 text-slate-400 hover:text-slate-200 transition-all duration-200 ${selectedIndex === 4 ? 'ring-2 ring-cyan-400 bg-slate-800 text-white' : ''}`}
               >
                 <Keyboard className="w-4 h-4 mb-1.5 text-slate-400" />
@@ -396,37 +407,54 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               {/* Gamepad */}
               <button 
                 ref={el => menuButtonsRef.current[5] = el}
-                onClick={() => setShowGamepadMenu(true)}
+                onClick={() => setActiveSubmenu('gamepad')}
                 className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border transition-all duration-200 ${detectedGamepads.length > 0 ? 'border-cyan-500/40 bg-cyan-950/20 text-cyan-300 hover:bg-cyan-950/40 hover:border-cyan-400' : 'border-slate-800 bg-slate-950/50 text-slate-400 hover:bg-slate-900 hover:border-slate-700 hover:text-slate-200'} ${selectedIndex === 5 ? 'ring-2 ring-cyan-400 bg-cyan-900/50' : ''}`}
               >
                 <Gamepad2 className={`w-4 h-4 mb-1.5 ${detectedGamepads.length > 0 ? 'text-cyan-400 animate-pulse' : 'text-slate-400'}`} />
                 <span>Controle</span>
               </button>
 
-              {/* Download Game (Shortcut: AA DD 22) */}
-              <button 
-                ref={el => menuButtonsRef.current[6] = el}
-                onClick={async () => {
-                  AudioManager.playSound('apply');
-                  const res = await downloadGamePackage();
-                  window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
-                }}
-                className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-amber-500/50 bg-gradient-to-b from-amber-950/30 to-slate-950 hover:bg-amber-950/50 hover:border-amber-400 text-amber-300 hover:text-amber-100 transition-all duration-200 shadow-[0_0_15px_rgba(245,158,11,0.15)] ${selectedIndex === 6 ? 'ring-2 ring-amber-400 bg-amber-900/50 text-white' : ''}`}
-                title="Baixar jogo completo para PC (Atalho no teclado: AA DD 22)"
-              >
-                <Download className="w-4 h-4 mb-1 text-amber-400 animate-pulse" />
-                <span className="font-bold">Baixar Jogo</span>
-                <span className="text-[9px] text-amber-400/90 font-mono tracking-tight mt-0.5">Atalho: AA DD 22</span>
-              </button>
+              {/* Desktop Quit (Electron) or Download Game (Web) */}
+              {window.desktopAPI?.isElectron ? (
+                <button 
+                  ref={el => menuButtonsRef.current[6] = el}
+                  onClick={() => {
+                    AudioManager.playSound('select');
+                    window.desktopAPI?.quitApp();
+                  }}
+                  className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-rose-500/40 bg-rose-950/20 hover:bg-rose-950/45 hover:border-rose-400 text-rose-300 hover:text-rose-100 transition-all duration-200 ${selectedIndex === 6 ? 'ring-2 ring-rose-400 bg-rose-900/50 text-white' : ''}`}
+                  title="Fechar o jogo e voltar para o Windows"
+                >
+                  <Power className="w-4 h-4 mb-1.5 text-rose-400" />
+                  <span>Sair do Jogo</span>
+                </button>
+              ) : (
+                <button 
+                  ref={el => menuButtonsRef.current[6] = el}
+                  onClick={async () => {
+                    AudioManager.playSound('apply');
+                    const { downloadGamePackage } = await import('../utils/gameDownloader');
+                    const res = await downloadGamePackage();
+                    window.dispatchEvent(new CustomEvent('secret-download-triggered', { detail: { pwaPrompted: res.pwaPrompted } }));
+                  }}
+                  className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-amber-500/50 bg-gradient-to-b from-amber-950/30 to-slate-950 hover:bg-amber-950/50 hover:border-amber-400 text-amber-300 hover:text-amber-100 transition-all duration-200 shadow-[0_0_15px_rgba(245,158,11,0.15)] ${selectedIndex === 6 ? 'ring-2 ring-amber-400 bg-amber-900/50 text-white' : ''}`}
+                  title="Baixar jogo completo para PC (Atalho no teclado: AA DD 22)"
+                >
+                  <Download className="w-4 h-4 mb-1 text-amber-400 animate-pulse" />
+                  <span className="font-bold">Baixar Jogo</span>
+                  <span className="text-[9px] text-amber-400/90 font-mono tracking-tight mt-0.5">Atalho: AA DD 22</span>
+                </button>
+              )}
 
               {/* Fullscreen */}
               <button 
                 ref={el => menuButtonsRef.current[7] = el}
                 onClick={requestFullscreen}
                 className={`flex flex-col items-center justify-center p-3 text-xs font-serif rounded-xl border border-slate-800 bg-slate-950/50 hover:bg-slate-900 hover:border-slate-700 text-slate-400 hover:text-slate-200 transition-all duration-200 ${selectedIndex === 7 ? 'ring-2 ring-cyan-400 bg-slate-800 text-white' : ''}`}
+                title="Alternar Tela Cheia (F11 / Alt+Enter)"
               >
                 <Maximize className="w-4 h-4 mb-1.5 text-slate-400" />
-                <span>Tela Cheia</span>
+                <span>Tela Cheia (F11)</span>
               </button>
 
               {/* Touch Controls - Only shown on mobile/touch devices */}
@@ -446,7 +474,7 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
               <div className="mt-2 flex justify-center">
                 <button 
                   ref={el => menuButtonsRef.current[8] = el}
-                  onClick={() => setShowMobileSettings(true)}
+                  onClick={() => setActiveSubmenu('mobile_settings')}
                   className={`flex items-center gap-2 px-4 py-1.5 text-xs font-serif text-slate-400 border border-slate-800 hover:text-slate-200 hover:border-slate-600 hover:bg-slate-900/60 transition-all duration-200 rounded-full ${selectedIndex === 8 ? 'ring-2 ring-cyan-400 bg-slate-800 text-white' : ''}`}
                 >
                   <Settings2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -457,135 +485,114 @@ export function StartScreen({ onStart }: { onStart: () => void; key?: string }) 
           </div>
         </div>
       </motion.div>
+        </>
+      )}
 
-      <AnimatePresence>
-        {showControllerPrompt && detectedGamepads.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-50 flex items-center justify-center p-6 text-center"
-          >
-            <div className="bg-slate-900 border border-cyan-500/50 rounded-2xl p-8 max-w-lg w-full shadow-[0_0_30px_rgba(6,182,212,0.3)]">
-              <div className="flex justify-center mb-4">
-                <div className="p-4 bg-cyan-950/60 rounded-full border border-cyan-500/40 text-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)]">
-                  <Gamepad2 className="w-10 h-10 animate-bounce" />
-                </div>
-              </div>
-              <h3 className="text-2xl font-serif text-slate-100 uppercase tracking-wider mb-2">
-                Controle Detectado no PC
-              </h3>
-              <p className="text-slate-300 text-sm mb-6">
-                Identificamos o controle <span className="text-cyan-400 font-bold">"{detectedGamepads[0].name}"</span> conectado ao seu computador. Este é o controle que você deseja usar?
-              </p>
-              <div className="flex flex-col sm:flex-row gap-4 justify-center">
-                <button
-                  onClick={() => {
-                    const settings = SettingsManager.load();
-                    settings.gamepadSettings = {
-                      ...(settings.gamepadSettings || { enabled: true, bindings: { JUMP: 0, ATTACK: 2, DASH: 1, SPELL: 3, FOCUS: 4, DESCENDING_DARK: 5, DREAM_NAIL: 6 } }),
-                      activeControllerId: detectedGamepads[0].id
-                    };
-                    SettingsManager.save(settings);
-                    setShowControllerPrompt(false);
-                  }}
-                  className="px-6 py-3 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-serif font-bold rounded-xl transition-all shadow-[0_0_15px_rgba(6,182,212,0.5)]"
-                >
-                  Sim, Usar Este
-                </button>
-                <button
-                  onClick={() => {
-                    setShowControllerPrompt(false);
-                    setShowGamepadMenu(true);
-                  }}
-                  className="px-6 py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-serif rounded-xl border border-slate-700 transition-all"
-                >
-                  Não / Mapear Botões
-                </button>
+      {activeSubmenu === 'controller_prompt' && detectedGamepads.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-50 flex items-center justify-center p-6 text-center"
+        >
+          <div className="bg-slate-900 border border-cyan-500/50 rounded-2xl p-8 max-w-lg w-full shadow-[0_0_30px_rgba(6,182,212,0.3)]">
+            <div className="flex justify-center mb-4">
+              <div className="p-4 bg-cyan-950/60 rounded-full border border-cyan-500/40 text-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)]">
+                <Gamepad2 className="w-10 h-10 animate-bounce" />
               </div>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <h3 className="text-2xl font-serif text-slate-100 uppercase tracking-wider mb-2">
+              Controle Detectado no PC
+            </h3>
+            <p className="text-slate-300 text-sm mb-6">
+              Identificamos o controle <span className="text-cyan-400 font-bold">"{detectedGamepads[0].name}"</span> conectado ao seu computador. Este é o controle que você deseja usar?
+            </p>
+            <div className="flex flex-col sm:flex-row gap-4 justify-center">
+              <button
+                onClick={() => {
+                  const settings = SettingsManager.load();
+                  settings.gamepadSettings = {
+                    ...(settings.gamepadSettings || { enabled: true, bindings: { JUMP: 0, ATTACK: 2, DASH: 1, SPELL: 3, FOCUS: 4, DESCENDING_DARK: 5, DREAM_NAIL: 6 } }),
+                    activeControllerId: detectedGamepads[0].id
+                  };
+                  SettingsManager.save(settings);
+                  setActiveSubmenu('main');
+                }}
+                className="px-6 py-3 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-serif font-bold rounded-xl transition-all shadow-[0_0_15px_rgba(6,182,212,0.5)]"
+              >
+                Sim, Usar Este
+              </button>
+              <button
+                onClick={() => {
+                  setActiveSubmenu('gamepad');
+                }}
+                className="px-6 py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-serif rounded-xl border border-slate-700 transition-all"
+              >
+                Não / Mapear Botões
+              </button>
+            </div>
+          </div>
+        </motion.div>
+      )}
 
-      <AnimatePresence>
-        {showBossSelection && (
+      <Suspense fallback={null}>
+        {activeSubmenu === 'boss_selection' && (
           <BossSelectionMenu
-            onClose={() => setShowBossSelection(false)}
-            onStartFight={(bossId) => {
-              setShowBossSelection(false);
+            onClose={() => setActiveSubmenu('main')}
+            onStartFight={() => {
+              setActiveSubmenu('main');
               handleStart();
             }}
             onStartPantheon={() => {
-              setShowBossSelection(false);
+              setActiveSubmenu('main');
               handleStartPantheon();
             }}
             onOpenLeaderboard={() => {
-              setShowBossSelection(false);
-              setShowLeaderboard(true);
+              setActiveSubmenu('leaderboard');
             }}
           />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showLeaderboard && (
-          <PantheonLeaderboardModal onClose={() => setShowLeaderboard(false)} />
+        {activeSubmenu === 'leaderboard' && (
+          <PantheonLeaderboardModal onClose={() => setActiveSubmenu('main')} />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showCharms && (
-          <CharmMenu onClose={() => setShowCharms(false)} inGame={false} />
+        {activeSubmenu === 'charms' && (
+          <CharmMenu onClose={() => setActiveSubmenu('main')} inGame={false} />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showOptionsMenu && (
-          <SettingsMenu onClose={() => setShowOptionsMenu(false)} />
+        {activeSubmenu === 'settings' && (
+          <SettingsMenu onClose={() => setActiveSubmenu('main')} />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showSettings && (
-          <ControlsMenu onClose={() => setShowSettings(false)} />
+        {activeSubmenu === 'controls' && (
+          <ControlsMenu onClose={() => setActiveSubmenu('main')} />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showGamepadMenu && (
-          <GamepadMenu onClose={() => setShowGamepadMenu(false)} />
+        {activeSubmenu === 'gamepad' && (
+          <GamepadMenu onClose={() => setActiveSubmenu('main')} />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showUpdates && (
-          <UpdatesModal onClose={() => setShowUpdates(false)} />
+        {activeSubmenu === 'updates' && (
+          <UpdatesModal onClose={() => setActiveSubmenu('main')} />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showAchievements && (
-          <AchievementsModal onClose={() => setShowAchievements(false)} />
+        {activeSubmenu === 'achievements' && (
+          <AchievementsModal onClose={() => setActiveSubmenu('main')} />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showAuthModal && (
+        {activeSubmenu === 'auth' && (
           <PantheonAuthModal
             isJustLogin={isJustLoginModal}
             onStartWithAccount={(username) => executeStartPantheon(username)}
             onStartAsGuest={() => executeStartPantheon()}
-            onClose={() => setShowAuthModal(false)}
+            onClose={() => setActiveSubmenu('main')}
           />
         )}
-      </AnimatePresence>
 
-      <AnimatePresence>
-        {showMobileSettings && (
-          <MobileSettingsMenu onClose={() => setShowMobileSettings(false)} />
+        {activeSubmenu === 'mobile_settings' && (
+          <MobileSettingsMenu onClose={() => setActiveSubmenu('main')} />
         )}
-      </AnimatePresence>
+      </Suspense>
     </>
   );
 }

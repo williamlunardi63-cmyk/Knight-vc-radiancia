@@ -1,31 +1,52 @@
-import { GAME_WIDTH, GAME_HEIGHT } from '../constants';
+import { GAME_WIDTH } from '../constants';
 import { BossPhase, BossAttackType, BOSS_TOTAL_HEALTH, PHASE_THRESHOLDS, BossPositionNode } from './types';
 import { BeamBurstRay, RadialSword, FallingSword, SwordWallEntity, WallOfLightEntity, HomingOrb, BigBeamLaser, Particle } from './Projectiles';
-import { ArenaManager } from './ArenaManager';
 import { AudioManager } from '../../audio/AudioManager';
+import { BaseBoss } from './BaseBoss';
+import { AntiRepetitionSelector, BossHudMetadata, Rect, formatBossPhaseTitle, rectsIntersect } from './BossShared';
+import { renderRadianceBoss } from './renderers/RadianceRenderer';
+import { DamageSystem } from '../damage/DamageSystem';
+import { POGO_BOUNCE } from '../constants';
 
-export class BossAI {
-  x: number = 600;
-  y: number = 220;
+const RADIANCE_PHASE_TITLES: Partial<Record<BossPhase, string>> = {
+  [BossPhase.INTRO]: 'O Despertar',
+  [BossPhase.PHASE_1]: 'Fase I • Tempestade de Luz',
+  [BossPhase.PHASE_2]: 'Fase II • Solo de Espinhos',
+  [BossPhase.PHASE_3]: 'Fase III • Chuva Perpétua',
+  [BossPhase.TRANSITION_3_4]: 'Queda no Vazio...',
+  [BossPhase.PHASE_4]: 'Fase IV • O Santuário dos Céus',
+  [BossPhase.PHASE_5]: 'Fase V • A Grande Ascensão',
+  [BossPhase.PHASE_6]: 'Fase VI • O Duelo no Ápice',
+  [BossPhase.FINAL_VULNERABLE]: 'Golpe Final no Vazio',
+  [BossPhase.DEFEATED]: 'A Luz Extinguida'
+};
+
+const RADIANCE_DREAM_QUOTES = [
+  '...A LUZ... NUNCA SE APAGARÁ...',
+  '...ME LEMBREM...',
+  '...EU SOU O AMANHECER DO MUNDO...',
+  '...ANTIGOS... VOCÊS CAÍRAM...',
+  '...O VAZIO NÃO PODE ME CONSUMIR...'
+];
+
+export class BossAI extends BaseBoss {
+  readonly bossId = 'radiance';
+
   targetX: number = 600;
   targetY: number = 220;
-  width: number = 110;
-  height: number = 140;
-  
-  // Health System: 2181 total HP
-  health: number = BOSS_TOTAL_HEALTH;
-  maxHealth: number = BOSS_TOTAL_HEALTH;
+  override width: number = 110;
+  override height: number = 140;
+
+  override health: number = BOSS_TOTAL_HEALTH;
+  override maxHealth: number = BOSS_TOTAL_HEALTH;
   damageTakenThisPhase: number = 0;
 
-  phase: BossPhase = BossPhase.INTRO;
+  override phase: BossPhase = BossPhase.INTRO;
   currentAttack: BossAttackType = BossAttackType.IDLE;
-  
+
   // Timers & States
-  stateTimer: number = 0;
   teleportCooldown: number = 2.2;
   attackCooldown: number = 1.0;
-  isTeleporting: boolean = false;
-  teleportAlpha: number = 1;
   teleportProgress: number = 0;
   teleportDuration: number = 0.65;
   teleportOriginX: number = 600;
@@ -33,24 +54,7 @@ export class BossAI {
   teleportScaleX: number = 1;
   teleportScaleY: number = 1;
   teleportFlashIntensity: number = 0;
-  whiteFlashTimer: number = 0; // Pure white damage flash on hit
-  invulnTimer: number = 0;
-  isStaggered: boolean = false;
-  vulnerableToFinish: boolean = false;
-  isDefeated: boolean = false;
   isAtomicRadiance: boolean = false;
-
-  enableAtomic() {
-    this.isAtomicRadiance = true;
-    this.health = 3000;
-    this.maxHealth = 3000;
-    this.teleportCooldown = 0.5;
-    this.attackCooldown = 0.15;
-    this.invulnTimer = 0;
-    if (this.phase === BossPhase.INTRO) {
-      this.transitionToPhase(BossPhase.PHASE_1);
-    }
-  }
 
   // Projectile Collections
   beams: BeamBurstRay[] = [];
@@ -62,56 +66,31 @@ export class BossAI {
   bigBeams: BigBeamLaser[] = [];
   particles: Particle[] = [];
 
-  // Attack Selection & Anti-Repetition
-  recentAttacks: BossAttackType[] = [];
-  attackWeights: Record<BossAttackType, number> = {
-    [BossAttackType.IDLE]: 0,
-    [BossAttackType.TELEPORT]: 0,
-    [BossAttackType.BEAM_BURST]: 20,
-    [BossAttackType.SWORD_BURST]: 18,
-    [BossAttackType.SWORD_RAIN]: 20,
-    [BossAttackType.SWORD_WALL]: 16,
-    [BossAttackType.WALL_OF_LIGHT]: 14,
-    [BossAttackType.ORB]: 18,
-    [BossAttackType.SPIKE_FLOOR]: 15,
-    [BossAttackType.BIG_BEAM]: 0,
-    [BossAttackType.ORB_BARRAGE]: 0,
-    [BossAttackType.UPWARD_SWORD_STRIKE]: 0,
-    [BossAttackType.LEAP_REPOSITION]: 0,
-    [BossAttackType.DASH_REPOSITION]: 0,
-    [BossAttackType.CLOSE_GRAB]: 0,
-    [BossAttackType.WING_AIR_DODGE]: 0,
-    [BossAttackType.PARRY_STANCE]: 0,
-    [BossAttackType.AK_LASER_DASH]: 0,
-    [BossAttackType.AK_SPEAR_RAIN]: 0,
-    [BossAttackType.AK_GROUND_WAVE]: 0,
-    [BossAttackType.AK_BLACK_SPHERE]: 0,
-    [BossAttackType.AK_WING_DIVE]: 0,
-    [BossAttackType.HIRAISHIN]: 0
-  };
+  // Modular Attack Selector
+  private attackSelector = new AntiRepetitionSelector<BossAttackType>(3, 0.1, 0.35);
 
-  // Teleport Spawn Nodes per phase
+  // Teleport Spawn Nodes per phase (centered for 1600px wide arena)
   phase1Nodes: BossPositionNode[] = [
-    { x: 300, y: 220, id: 'top_left' },
-    { x: 600, y: 180, id: 'top_center' },
-    { x: 900, y: 220, id: 'top_right' },
-    { x: 260, y: 380, id: 'mid_left' },
-    { x: 600, y: 320, id: 'mid_center' },
-    { x: 940, y: 380, id: 'mid_right' }
+    { x: 360, y: 240, id: 'top_left' },
+    { x: 800, y: 190, id: 'top_center' },
+    { x: 1240, y: 240, id: 'top_right' },
+    { x: 320, y: 400, id: 'mid_left' },
+    { x: 800, y: 340, id: 'mid_center' },
+    { x: 1280, y: 400, id: 'mid_right' }
   ];
 
   phase4Nodes: BossPositionNode[] = [
-    { x: 235, y: 380, id: 'plat_1' },
-    { x: 465, y: 260, id: 'plat_2' },
-    { x: 735, y: 260, id: 'plat_3' },
-    { x: 965, y: 380, id: 'plat_4' },
-    { x: 600, y: 150, id: 'plat_5' }
+    { x: 350, y: 390, id: 'plat_1' },
+    { x: 610, y: 260, id: 'plat_2' },
+    { x: 990, y: 260, id: 'plat_3' },
+    { x: 1250, y: 390, id: 'plat_4' },
+    { x: 800, y: 165, id: 'plat_5' }
   ];
 
   phase6Nodes: BossPositionNode[] = [
-    { x: 290, y: 280, id: 'summit_left' },
-    { x: 600, y: 200, id: 'summit_center' },
-    { x: 910, y: 280, id: 'summit_right' }
+    { x: 430, y: 280, id: 'summit_left' },
+    { x: 800, y: 200, id: 'summit_center' },
+    { x: 1170, y: 280, id: 'summit_right' }
   ];
 
   lastNodeId: string = '';
@@ -123,20 +102,63 @@ export class BossAI {
   crownGlow: number = 1;
   voidTendrilProg: number = 0;
   attackSafetyTimer: number = 0;
+  attackBusyTimer: number = 0;
+  attackFlareTimer: number = 0;
+  private phase3Cycle: number = 0;
+  private phase6Cycle: number = 0;
+  private scheduledActions: { remaining: number; fn: () => void }[] = [];
 
   constructor() {
+    super();
     this.startIntro();
+  }
+
+  override isAtomicMode(): boolean {
+    return this.isAtomicRadiance;
+  }
+
+  override getHudMetadata(): BossHudMetadata {
+    if (this.isAtomicRadiance) {
+      return {
+        name: 'Radiação Atômica',
+        title: `Modo Atômico • ${formatBossPhaseTitle(this.phase, RADIANCE_PHASE_TITLES, 'Nível Extremo')}`,
+        theme: 'atomic'
+      };
+    }
+    return {
+      name: 'A Radiância Primordial',
+      title: formatBossPhaseTitle(this.phase, RADIANCE_PHASE_TITLES, 'Golpe Final no Vazio'),
+      theme: 'radiance'
+    };
+  }
+
+  override getDreamDialogue(): string {
+    return RADIANCE_DREAM_QUOTES[Math.floor(Math.random() * RADIANCE_DREAM_QUOTES.length)];
+  }
+
+  override enableAtomic(): void {
+    this.isAtomicRadiance = true;
+    this.health = 3000;
+    this.maxHealth = 3000;
+    this.teleportCooldown = 0.5;
+    this.attackCooldown = 0.15;
+    this.invulnTimer = 0;
+    if (this.phase === BossPhase.INTRO) {
+      this.transitionToPhase(BossPhase.PHASE_1);
+    }
   }
 
   startIntro() {
     this.phase = BossPhase.INTRO;
     this.stateTimer = 0;
-    this.x = 600;
+    this.x = 800;
     this.y = 220;
+    this.targetX = 800;
+    this.teleportOriginX = 800;
     AudioManager.playPhaseMusic(BossPhase.INTRO);
   }
 
-  getHitbox(): { x: number; y: number; w: number; h: number } | null {
+  override getHitbox(): Rect | null {
     if (this.isDefeated || this.phase === BossPhase.TRANSITION_3_4) {
       return null;
     }
@@ -154,19 +176,18 @@ export class BossAI {
     };
   }
 
-  processPhaseThresholds(): { died: boolean; staggered: boolean } {
+  override processPhaseThresholds(): { died: boolean; staggered: boolean } {
     if (this.health <= 0) {
       this.triggerDefeat();
       return { died: true, staggered: false };
     }
 
     const scale = this.maxHealth / BOSS_TOTAL_HEALTH;
-    const p1Threshold = this.maxHealth - (PHASE_THRESHOLDS.PHASE_1 * scale);
-    const p2Threshold = this.maxHealth - ((PHASE_THRESHOLDS.PHASE_1 + PHASE_THRESHOLDS.PHASE_2) * scale);
-    const p3Threshold = this.maxHealth - ((PHASE_THRESHOLDS.PHASE_1 + PHASE_THRESHOLDS.PHASE_2 + PHASE_THRESHOLDS.PHASE_3) * scale);
+    const p1Threshold = this.maxHealth - PHASE_THRESHOLDS.PHASE_1 * scale;
+    const p2Threshold = this.maxHealth - (PHASE_THRESHOLDS.PHASE_1 + PHASE_THRESHOLDS.PHASE_2) * scale;
+    const p3Threshold = this.maxHealth - (PHASE_THRESHOLDS.PHASE_1 + PHASE_THRESHOLDS.PHASE_2 + PHASE_THRESHOLDS.PHASE_3) * scale;
     const p4Threshold = PHASE_THRESHOLDS.PHASE_6 * scale;
 
-    // Check Phase Transitions
     if (this.phase === BossPhase.PHASE_1 && this.health <= p1Threshold) {
       this.transitionToPhase(BossPhase.PHASE_2);
       return { died: false, staggered: true };
@@ -191,16 +212,13 @@ export class BossAI {
     if (this.isDefeated || this.phase === BossPhase.TRANSITION_3_4) {
       return { died: false, staggered: false };
     }
-
     if (this.phase === BossPhase.INTRO && this.stateTimer < 1.0) {
       return { died: false, staggered: false };
     }
-
     if (this.invulnTimer > 0) {
       return { died: false, staggered: false };
     }
 
-    // Final execution phase requires nail or health reaching 0
     if (this.vulnerableToFinish || this.phase === BossPhase.FINAL_VULNERABLE) {
       if (isNail || this.health <= 0) {
         this.health = 0;
@@ -216,52 +234,63 @@ export class BossAI {
     return this.processPhaseThresholds();
   }
 
-  transitionToPhase(nextPhase: BossPhase) {
+  transitionToPhase(nextPhase: BossPhase, arena?: any) {
     this.phase = nextPhase;
     this.stateTimer = 0;
     this.invulnTimer = 0;
     this.isStaggered = false;
     this.vulnerableToFinish = false;
     this.currentAttack = BossAttackType.IDLE;
+    this.attackBusyTimer = 0;
     this.damageTakenThisPhase = 0;
+    // Always reset teleport scale/alpha so Radiance never stays stretched across transitions
+    this.isTeleporting = false;
+    this.teleportProgress = 0;
+    this.teleportScaleX = 1;
+    this.teleportScaleY = 1;
+    this.teleportAlpha = 1;
+    this.teleportFlashIntensity = 0;
     AudioManager.playPhaseMusic(nextPhase);
 
-    // Clear immediate projectiles
     this.beams = [];
     this.bigBeams = [];
+    this.scheduledActions = [];
+    this.phase3Cycle = 0;
+    this.phase6Cycle = 0;
 
     if (nextPhase === BossPhase.PHASE_3) {
-      // Fix position in center for continuous sword rain phase
-      this.x = 600;
+      this.x = 800;
       this.y = 220;
-      this.isTeleporting = false;
-      this.teleportAlpha = 1;
+      this.attackCooldown = 0.5;
     } else if (nextPhase === BossPhase.TRANSITION_3_4) {
+      this.x = 800;
+      this.y = 260;
       this.isStaggered = true;
       this.voidTendrilProg = 0;
+      if (arena && typeof arena.setPhase === 'function') {
+        arena.setPhase(BossPhase.TRANSITION_3_4);
+      }
       AudioManager.playBossStagger();
     } else if (nextPhase === BossPhase.PHASE_5) {
-      // Ascend
-      this.x = 600;
+      this.x = 800;
       this.y = -2500;
     } else if (nextPhase === BossPhase.PHASE_6) {
-      this.x = 600;
+      this.x = 800;
       this.y = 200;
-      this.isTeleporting = false;
-      this.teleportAlpha = 1;
+      this.attackCooldown = 0.55;
+      this.teleportCooldown = 2.2;
     } else if (nextPhase === BossPhase.FINAL_VULNERABLE) {
-      this.x = 600;
+      this.x = 800;
       this.y = 260;
-      this.isTeleporting = false;
-      this.teleportAlpha = 1;
       this.vulnerableToFinish = true;
     }
   }
 
-  triggerDefeat() {
+  override triggerDefeat(): void {
     this.isDefeated = true;
     this.phase = BossPhase.DEFEATED;
     this.stateTimer = 0;
+    this.scheduledActions = [];
     this.beams = [];
     this.orbs = [];
     this.radialSwords = [];
@@ -271,27 +300,36 @@ export class BossAI {
     AudioManager.playFinalClimax();
   }
 
-  update(dt: number, px: number, py: number, pvx: number, pvy: number, arena?: any, engine?: any) {
+  override update(dt: number, px: number, py: number, pvx: number, pvy: number, arena?: any): void {
     this.stateTimer += dt;
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.whiteFlashTimer > 0) this.whiteFlashTimer -= dt;
-    this.wingAngle += dt * 3.5;
-    this.haloRotation += dt * 1.5;
+    if (this.attackFlareTimer > 0) this.attackFlareTimer = Math.max(0, this.attackFlareTimer - dt);
+    if (this.attackBusyTimer > 0) this.attackBusyTimer = Math.max(0, this.attackBusyTimer - dt);
+    this.wingAngle += dt * (this.attackFlareTimer > 0 ? 5.2 : 3.5);
+    this.haloRotation += dt * (this.attackFlareTimer > 0 ? 3.0 : 1.5);
 
-    // Watchdog safety safeguard: if boss is stuck in an attack for > 3.5 seconds without returning to IDLE
+    // Deterministic timer queue (replaces leaky setTimeout spawns)
+    for (let i = this.scheduledActions.length - 1; i >= 0; i--) {
+      const act = this.scheduledActions[i];
+      act.remaining -= dt;
+      if (act.remaining <= 0) {
+        this.scheduledActions.splice(i, 1);
+        if (!this.isDefeated) act.fn();
+      }
+    }
+
     if (this.currentAttack !== BossAttackType.IDLE) {
       this.attackSafetyTimer += dt;
-      if (this.attackSafetyTimer > 3.5) {
-        console.warn('[BossAI Watchdog] Boss stuck in attack state', this.currentAttack, '- resetting to IDLE');
+      if (this.attackSafetyTimer > 3.2) {
         this.currentAttack = BossAttackType.IDLE;
-        this.attackCooldown = 0.5;
+        this.attackCooldown = 0.45;
         this.attackSafetyTimer = 0;
       }
     } else {
       this.attackSafetyTimer = 0;
     }
 
-    // Visual particles
     if (this.particles.length > 50) {
       this.particles.splice(0, this.particles.length - 35);
     }
@@ -310,7 +348,6 @@ export class BossAI {
       });
     }
 
-    // Update Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life += dt;
@@ -322,19 +359,33 @@ export class BossAI {
       }
     }
 
-    // Update Projectiles
-    this.beams = this.beams.filter(b => b.update(dt));
-    this.radialSwords = this.radialSwords.filter(s => s.update(dt));
-    this.fallingSwords = this.fallingSwords.filter(s => s.update(dt));
-    this.swordWalls = this.swordWalls.filter(w => w.update(dt));
-    this.wallsOfLight = this.wallsOfLight.filter(w => w.update(dt));
-    this.orbs = this.orbs.filter(o => o.update(dt, px, py, arena.platforms));
-    this.bigBeams = this.bigBeams.filter(bb => bb.update(dt, px, py));
+    // Zero-allocation in-place projectile updates
+    const platforms = arena?.platforms ?? [];
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      if (!this.beams[i].update(dt)) this.beams.splice(i, 1);
+    }
+    for (let i = this.radialSwords.length - 1; i >= 0; i--) {
+      if (!this.radialSwords[i].update(dt)) this.radialSwords.splice(i, 1);
+    }
+    for (let i = this.fallingSwords.length - 1; i >= 0; i--) {
+      if (!this.fallingSwords[i].update(dt)) this.fallingSwords.splice(i, 1);
+    }
+    for (let i = this.swordWalls.length - 1; i >= 0; i--) {
+      if (!this.swordWalls[i].update(dt)) this.swordWalls.splice(i, 1);
+    }
+    for (let i = this.wallsOfLight.length - 1; i >= 0; i--) {
+      if (!this.wallsOfLight[i].update(dt)) this.wallsOfLight.splice(i, 1);
+    }
+    for (let i = this.orbs.length - 1; i >= 0; i--) {
+      if (!this.orbs[i].update(dt, px, py, platforms)) this.orbs.splice(i, 1);
+    }
+    for (let i = this.bigBeams.length - 1; i >= 0; i--) {
+      if (!this.bigBeams[i].update(dt, px, py)) this.bigBeams.splice(i, 1);
+    }
 
-    // Specific Phase Logic
     switch (this.phase) {
       case BossPhase.INTRO:
-        if (this.stateTimer > 3.0) {
+        if (this.stateTimer > 2.6) {
           this.transitionToPhase(BossPhase.PHASE_1);
         }
         break;
@@ -345,7 +396,7 @@ export class BossAI {
         break;
 
       case BossPhase.PHASE_3:
-        this.updatePhase3(dt, px, arena);
+        this.updatePhase3(dt, px, py, arena);
         break;
 
       case BossPhase.TRANSITION_3_4:
@@ -365,131 +416,147 @@ export class BossAI {
         break;
 
       case BossPhase.FINAL_VULNERABLE:
-        // Pulsate with radiant fracture cracks, spawn occasional weak orbs
-        if (this.stateTimer > 2.0 && this.orbs.length < 2) {
+        if (this.stateTimer > 1.8 && this.orbs.length < 2) {
           const spawnX = px + (Math.random() > 0.5 ? 1 : -1) * (200 + Math.random() * 300);
           const spawnY = py - 100 - Math.random() * 300;
-          this.orbs.push(new HomingOrb(spawnX, spawnY, Math.random() * Math.PI * 2, 280));
+          this.orbs.push(new HomingOrb(spawnX, spawnY, Math.random() * Math.PI * 2, 290));
         }
         break;
 
       case BossPhase.DEFEATED:
-        // Slow-mo and void tendrils ascending
         break;
     }
   }
 
-  updateStandardPhases(dt: number, px: number, py: number, arena: any) {
+  private schedule(delay: number, fn: () => void) {
+    this.scheduledActions.push({ remaining: delay, fn });
+  }
+
+  private updateStandardPhases(dt: number, px: number, py: number, arena: any) {
     this.attackCooldown -= dt;
     this.teleportCooldown -= dt;
 
-    // Teleport logic
-    if (this.teleportCooldown <= 0 && !this.isTeleporting && this.currentAttack === BossAttackType.IDLE) {
+    // Never teleport while an active attack is still executing!
+    const isIdleAndFree = this.currentAttack === BossAttackType.IDLE && this.attackBusyTimer <= 0;
+
+    if (this.teleportCooldown <= 0 && !this.isTeleporting && isIdleAndFree) {
       this.executeTeleport(this.phase1Nodes);
     }
 
-    // Teleport animation execution
-    if (this.updateTeleport(dt)) {
-      return;
-    }
+    if (this.updateTeleport(dt)) return;
 
-    // Attack execution
-    if (this.attackCooldown <= 0 && this.currentAttack === BossAttackType.IDLE) {
+    if (this.attackCooldown <= 0 && isIdleAndFree) {
       this.chooseNextAttack(arena, px, py);
     }
   }
 
-  updatePhase3(dt: number, px: number, arena: any) {
-    // Phase 3: Fixed center, continuous falling swords & edge spikes
+  private updatePhase3(dt: number, px: number, py: number, arena: any) {
     arena.triggerSpikeFloor('all_edges');
-
+    this.x = 800 + Math.sin(this.stateTimer * 0.85) * 140;
+    this.y = 215 + Math.cos(this.stateTimer * 1.1) * 16;
     this.attackCooldown -= dt;
     if (this.attackCooldown <= 0) {
-      this.executeSwordRain(px, 1.2);
-      this.attackCooldown = 2.4;
+      this.phase3Cycle++;
+      if (this.phase3Cycle % 3 === 1) {
+        this.executeSwordRain(px, this.isAtomicRadiance ? 1.5 : 1.32);
+        this.executeBeamBurst();
+      } else if (this.phase3Cycle % 3 === 2) {
+        // Signature Phase 3 escalating attack: double cross-wall + homing orbs
+        this.executeSwordWall(py);
+        this.schedule(0.35, () => this.spawnSafeOrb(px, py, 415));
+      } else {
+        // Dramatic radial sun-burst sword ring + rain
+        this.executeSwordBurst();
+        this.schedule(0.35, () => this.executeSwordRain(px, 1.3));
+      }
+      this.attackCooldown = this.isAtomicRadiance ? 1.1 : 1.7;
     }
   }
 
-  updateTransitionCutscene(dt: number, py: number, arena: any) {
+  private updateTransitionCutscene(dt: number, py: number, arena: any) {
+    if (arena && arena.currentPhase !== BossPhase.TRANSITION_3_4) {
+      arena.setPhase(BossPhase.TRANSITION_3_4);
+    }
     this.voidTendrilProg += dt * 0.35;
     this.shudderOffset = (Math.random() - 0.5) * 8;
     this.y += Math.sin(this.stateTimer * 2) * 10 * dt;
 
-    // The void is rising. Wait at least 4s, AND wait until the player jumps to platforms (py < 550) 
-    // before dropping the main floor completely.
-    if (this.stateTimer > 4.0 && py < 550) {
+    // Wait long enough for player to see the warning and climb onto a floating platform before floor disappears
+    const playerOnUpperPlatform = py < 610;
+    if ((this.stateTimer > 2.6 && playerOnUpperPlatform) || this.stateTimer > 6.0) {
       this.isStaggered = false;
       arena.setPhase(BossPhase.PHASE_4);
-      this.transitionToPhase(BossPhase.PHASE_4);
-    } else if (this.stateTimer > 15.0) {
-      // Force it after 15 seconds so they can't wait forever
-      this.isStaggered = false;
-      arena.setPhase(BossPhase.PHASE_4);
-      this.transitionToPhase(BossPhase.PHASE_4);
+      this.transitionToPhase(BossPhase.PHASE_4, arena);
     }
   }
 
-  updatePhase4(dt: number, px: number, py: number, arena: any) {
+  private updatePhase4(dt: number, px: number, py: number, arena: any) {
     this.attackCooldown -= dt;
     this.teleportCooldown -= dt;
 
-    if (this.teleportCooldown <= 0 && !this.isTeleporting && this.currentAttack === BossAttackType.IDLE) {
+    const isIdleAndFree = this.currentAttack === BossAttackType.IDLE && this.attackBusyTimer <= 0;
+
+    if (this.teleportCooldown <= 0 && !this.isTeleporting && isIdleAndFree) {
       this.executeTeleport(this.phase4Nodes);
     }
 
-    if (this.updateTeleport(dt)) {
-      return;
-    }
+    if (this.updateTeleport(dt)) return;
 
-    if (this.attackCooldown <= 0 && this.currentAttack === BossAttackType.IDLE) {
+    if (this.attackCooldown <= 0 && isIdleAndFree) {
       this.chooseNextAttack(arena, px, py);
     }
   }
 
-  updatePhase5Climb(dt: number, px: number, py: number, pvx: number, pvy: number, arena: any) {
-    // Boss stays at summit and fires Big Beam laser periodically
+  private updatePhase5Climb(dt: number, px: number, py: number, pvx: number, pvy: number, arena: any) {
     this.attackCooldown -= dt;
-    this.x = 600;
-    this.y = arena.camY - 150; // Perched right above camera view
+    this.x = 800;
+    this.y = arena.camY - 150;
 
     if (this.attackCooldown <= 0) {
       this.executeBigBeam(px, py, pvx, pvy);
-      this.attackCooldown = 2.8;
+      this.attackCooldown = this.isAtomicRadiance ? 1.7 : 2.35;
     }
 
-    // Check if player climbed all the way to top platform (y <= -2200)
     if (py <= -2150) {
       arena.setPhase(BossPhase.PHASE_6);
-      this.transitionToPhase(BossPhase.PHASE_6);
+      this.transitionToPhase(BossPhase.PHASE_6, arena);
     }
   }
 
-  updatePhase6Summit(dt: number, px: number, py: number) {
+  private updatePhase6Summit(dt: number, px: number, py: number) {
     this.attackCooldown -= dt;
     this.teleportCooldown -= dt;
 
-    // Fast teleport across 3 platforms
-    if (this.teleportCooldown <= 0 && !this.isTeleporting) {
+    const isIdleAndFree = this.currentAttack === BossAttackType.IDLE && this.attackBusyTimer <= 0;
+
+    if (this.teleportCooldown <= 0 && !this.isTeleporting && isIdleAndFree) {
       this.executeTeleport(this.phase6Nodes);
-      this.teleportCooldown = 3.5;
+      this.teleportCooldown = this.isAtomicRadiance ? 1.5 : 2.3;
     }
 
-    if (this.updateTeleport(dt)) {
-      return;
-    }
+    if (this.updateTeleport(dt)) return;
 
-    // Orb Barrage
-    if (this.attackCooldown <= 0) {
-      this.executeOrbBarrage(px, py);
-      this.attackCooldown = 2.1;
+    if (this.attackCooldown <= 0 && isIdleAndFree) {
+      this.phase6Cycle++;
+      if (this.phase6Cycle % 3 === 1) {
+        this.executeOrbBarrage(px, py);
+        this.schedule(0.45, () => this.executeOrbBarrage(px, py));
+        this.attackBusyTimer = 1.05;
+        this.attackCooldown = this.isAtomicRadiance ? 1.0 : 1.45;
+      } else if (this.phase6Cycle % 3 === 2) {
+        this.executeBeamBurst();
+        this.attackCooldown = this.isAtomicRadiance ? 1.05 : 1.45;
+      } else {
+        this.executeSwordBurst();
+        this.attackCooldown = this.isAtomicRadiance ? 0.9 : 1.3;
+      }
     }
   }
 
   executeTeleport(nodes: BossPositionNode[]) {
-    // Pick random node different from current
     const availableNodes = nodes.filter(n => n.id !== this.lastNodeId);
     const chosen = availableNodes[Math.floor(Math.random() * availableNodes.length)] || nodes[0];
-    
+
     this.lastNodeId = chosen.id;
     this.targetX = chosen.x;
     this.targetY = chosen.y;
@@ -497,15 +564,14 @@ export class BossAI {
     this.teleportOriginY = this.y;
     this.isTeleporting = true;
     this.teleportProgress = 0;
-    this.teleportDuration = this.isAtomicRadiance ? 0.45 : 0.65;
+    this.teleportDuration = this.isAtomicRadiance ? 0.42 : 0.6;
     this.teleportAlpha = 1;
     this.teleportScaleX = 1;
     this.teleportScaleY = 1;
     this.teleportFlashIntensity = 1;
-    this.teleportCooldown = (this.isAtomicRadiance ? 1.0 : 2.5) + Math.random() * 0.8;
+    this.teleportCooldown = (this.isAtomicRadiance ? 0.9 : 2.0) + Math.random() * 0.65;
     AudioManager.playBossTeleport();
 
-    // Initial burst of divine motes and feathers ascending from origin
     for (let i = 0; i < 22; i++) {
       const angle = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 0.8;
       const spd = 70 + Math.random() * 200;
@@ -523,24 +589,21 @@ export class BossAI {
     }
   }
 
-  updateTeleport(dt: number): boolean {
+  private updateTeleport(dt: number): boolean {
     if (!this.isTeleporting) return false;
 
     this.teleportProgress += dt / this.teleportDuration;
     const p = this.teleportProgress;
     this.teleportFlashIntensity = Math.max(0, this.teleportFlashIntensity - dt * 2.5);
 
-    // STAGE 1: Dissolving at Origin (0 -> 0.45)
     if (p < 0.45) {
-      const sub = p / 0.45; // 0 to 1
+      const sub = p / 0.45;
       this.x = this.teleportOriginX;
       this.y = this.teleportOriginY;
-      // Stretch vertically into celestial needle and narrow horizontally
       this.teleportScaleX = Math.max(0.06, 1 - sub * 0.94);
       this.teleportScaleY = 1 + sub * 1.8;
       this.teleportAlpha = Math.max(0.05, 1 - Math.pow(sub, 1.6));
 
-      // Golden moth dust emission while dissolving
       if (Math.random() < 0.65) {
         this.particles.push({
           x: this.teleportOriginX + (Math.random() - 0.5) * 35 * this.teleportScaleX,
@@ -554,21 +617,15 @@ export class BossAI {
           size: 2.5 + Math.random() * 3,
         });
       }
-    } 
-    // STAGE 2: Re-manifesting at Destination (0.45 -> 1.0)
-    else {
-      const sub = (p - 0.45) / 0.55; // 0 to 1
+    } else {
+      const sub = (p - 0.45) / 0.55;
       this.x = this.targetX;
       this.y = this.targetY;
-      // Expand outward from radiant sphere with wide wing flap
       this.teleportScaleX = Math.min(1, 0.2 + Math.sin(sub * Math.PI * 0.5) * 0.8);
       this.teleportScaleY = Math.min(1, 0.35 + Math.sin(sub * Math.PI * 0.5) * 0.65);
       this.teleportAlpha = Math.min(1, 0.15 + sub * 0.85);
-
-      // Flap wings dynamically
       this.wingAngle += dt * 20;
 
-      // Spawn arrival blast of light motes right when reaching target
       if (p - dt / this.teleportDuration < 0.45) {
         for (let i = 0; i < 20; i++) {
           const angle = Math.random() * Math.PI * 2;
@@ -602,50 +659,22 @@ export class BossAI {
     return true;
   }
 
-  chooseNextAttack(arena: any, px: number, py: number) {
-    const candidates: { type: BossAttackType; weight: number }[] = [];
-    const pool = this.phase === BossPhase.PHASE_2 ? [
-      BossAttackType.BEAM_BURST,
-      BossAttackType.SWORD_BURST,
-      BossAttackType.SWORD_RAIN,
-      BossAttackType.SWORD_WALL,
-      BossAttackType.WALL_OF_LIGHT,
-      BossAttackType.ORB,
-      BossAttackType.SPIKE_FLOOR
-    ] : [
-      BossAttackType.BEAM_BURST,
-      BossAttackType.SWORD_BURST,
-      BossAttackType.SWORD_RAIN,
-      BossAttackType.SWORD_WALL,
-      BossAttackType.WALL_OF_LIGHT,
-      BossAttackType.ORB
-    ];
-
-    let totalWeight = 0;
-    for (const atk of pool) {
-      let w = this.attackWeights[atk];
-      const recentIndex = this.recentAttacks.indexOf(atk);
-      if (recentIndex !== -1) {
-        w *= Math.max(0.1, recentIndex / (this.recentAttacks.length + 1));
-      }
-      candidates.push({ type: atk, weight: w });
-      totalWeight += w;
+  private chooseNextAttack(arena: any, px: number, py: number) {
+    const weights: Partial<Record<BossAttackType, number>> = {
+      [BossAttackType.BEAM_BURST]: 20,
+      [BossAttackType.SWORD_BURST]: 18,
+      [BossAttackType.SWORD_RAIN]: 20,
+      [BossAttackType.SWORD_WALL]: 16,
+      [BossAttackType.WALL_OF_LIGHT]: 14,
+      [BossAttackType.ORB]: 18
+    };
+    if (this.phase === BossPhase.PHASE_2) {
+      weights[BossAttackType.SPIKE_FLOOR] = 15;
     }
 
-    let rand = Math.random() * totalWeight;
-    let chosen = candidates[0].type;
-    for (const c of candidates) {
-      if (rand < c.weight) {
-        chosen = c.type;
-        break;
-      }
-      rand -= c.weight;
-    }
-
-    this.recentAttacks.push(chosen);
-    if (this.recentAttacks.length > 3) this.recentAttacks.shift();
-
+    const chosen = this.attackSelector.pick(weights, BossAttackType.BEAM_BURST);
     this.currentAttack = chosen;
+
     switch (chosen) {
       case BossAttackType.BEAM_BURST:
         this.executeBeamBurst();
@@ -657,7 +686,7 @@ export class BossAI {
         this.executeSwordRain(px);
         break;
       case BossAttackType.SWORD_WALL:
-        this.executeSwordWall(px);
+        this.executeSwordWall(py);
         break;
       case BossAttackType.WALL_OF_LIGHT:
         this.executeWallOfLight(px);
@@ -676,481 +705,277 @@ export class BossAI {
 
     if (this.isAtomicRadiance) {
       this.attackCooldown *= 0.25;
-      setTimeout(() => {
-        if (!this.isDefeated) {
-          this.orbs.push(new HomingOrb(this.x, this.y, Math.random() * Math.PI * 2, 420));
-        }
-      }, 150);
-      setTimeout(() => {
-        if (!this.isDefeated) {
-          this.executeSwordRain(px, 1.5);
-        }
-      }, 350);
+      this.schedule(0.15, () => {
+        this.orbs.push(new HomingOrb(this.x, this.y, Math.random() * Math.PI * 2, 420));
+      });
+      this.schedule(0.35, () => {
+        this.executeSwordRain(px, 1.5);
+      });
     }
+  }
+
+  private spawnSafeOrb(px: number, py: number, speed: number) {
+    // Always spawn safely away from player (>= 220px) and clearly inside the visible arena
+    let sx = px;
+    let sy = py - 240;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const side = Math.random() > 0.5 ? 1 : -1;
+      const candX = Math.max(120, Math.min(GAME_WIDTH - 120, px + side * (250 + Math.random() * 380)));
+      const candY = Math.max(110, Math.min(720, py - 140 + (Math.random() - 0.5) * 280));
+      if (Math.hypot(candX - px, candY - py) >= 220) {
+        sx = candX;
+        sy = candY;
+        break;
+      }
+    }
+    const angle = Math.atan2(py - sy, px - sx);
+    AudioManager.playOrbSpawn();
+    this.orbs.push(new HomingOrb(sx, sy, angle, speed));
   }
 
   executeBeamBurst() {
+    this.attackFlareTimer = 0.7;
+    this.attackBusyTimer = 1.25;
     AudioManager.playBeamTelegraph();
-    // 3 waves of 8 beams rotated with distinct safe angles
     const baseAngles = [0, Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4, Math.PI, (5 * Math.PI) / 4, (3 * Math.PI) / 2, (7 * Math.PI) / 4];
-    
-    // Wave 1
-    baseAngles.forEach(a => {
-      this.beams.push(new BeamBurstRay(this.x, this.y, a + 0.1));
+
+    for (let i = 0; i < baseAngles.length; i++) {
+      this.beams.push(new BeamBurstRay(this.x, this.y, baseAngles[i] + 0.1));
+    }
+
+    this.schedule(0.42, () => {
+      AudioManager.playBeamFire();
+      for (let i = 0; i < baseAngles.length; i++) {
+        this.beams.push(new BeamBurstRay(this.x, this.y, baseAngles[i] + Math.PI / 8));
+      }
     });
 
-    // Wave 2 with rotation offset
-    setTimeout(() => {
-      if (this.isDefeated) return;
+    this.schedule(0.84, () => {
       AudioManager.playBeamFire();
-      baseAngles.forEach(a => {
-        this.beams.push(new BeamBurstRay(this.x, this.y, a + Math.PI / 8));
-      });
-    }, 450);
-
-    // Wave 3
-    setTimeout(() => {
-      if (this.isDefeated) return;
-      AudioManager.playBeamFire();
-      baseAngles.forEach(a => {
-        this.beams.push(new BeamBurstRay(this.x, this.y, a + Math.PI / 16));
-      });
+      for (let i = 0; i < baseAngles.length; i++) {
+        this.beams.push(new BeamBurstRay(this.x, this.y, baseAngles[i] + Math.PI / 16));
+      }
       this.currentAttack = BossAttackType.IDLE;
-      this.attackCooldown = 1.4;
-    }, 900);
+      this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 0.78 : 0.95;
+    });
   }
 
   executeSwordBurst() {
+    this.attackFlareTimer = 0.55;
+    this.attackBusyTimer = 1.05;
     AudioManager.playSwordBurst();
-    // Two concentric alternating rings of 8 swords
-    for (let i = 0; i < 8; i++) {
-      const angle = (i / 8) * Math.PI * 2;
+    const ringCount = this.phase === BossPhase.PHASE_2 ? 10 : 8;
+    for (let i = 0; i < ringCount; i++) {
+      const angle = (i / ringCount) * Math.PI * 2;
       this.radialSwords.push(new RadialSword(this.x, this.y, angle, 0));
-      this.radialSwords.push(new RadialSword(this.x, this.y, angle + Math.PI / 8, 0.45));
+      this.radialSwords.push(new RadialSword(this.x, this.y, angle + Math.PI / ringCount, 0.38));
     }
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 1.6;
+    this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 0.85 : 1.05;
   }
 
   executeSwordRain(px: number, speedMultiplier: number = 1.0) {
+    this.attackFlareTimer = 0.45;
+    this.attackBusyTimer = 1.1;
     AudioManager.playSwordBurst();
-    // Generate 12 falling swords across arena with guaranteed safe space around player
-    const columns = 14;
+    const columns = this.phase === BossPhase.PHASE_2 ? 16 : 14;
     const spacing = GAME_WIDTH / columns;
     const safeCol = Math.floor(px / spacing);
 
     for (let i = 0; i < columns; i++) {
-      // Leave gap around player
       if (i === safeCol || i === (safeCol + 4) % columns) continue;
       const sx = i * spacing + spacing / 2;
-      const delay = Math.random() * 0.35;
+      const delay = Math.random() * 0.28;
       const sword = new FallingSword(sx, -50, delay);
-      sword.speed *= speedMultiplier;
+      sword.speed *= speedMultiplier * (this.phase === BossPhase.PHASE_2 ? 1.15 : 1.0);
       this.fallingSwords.push(sword);
     }
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 1.8;
+    this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 0.95 : 1.2;
   }
 
   executeSwordWall(py: number) {
+    this.attackFlareTimer = 0.45;
+    this.attackBusyTimer = this.phase === BossPhase.PHASE_2 ? 1.45 : 1.1;
     AudioManager.playSwordWall();
     const dir = Math.random() < 0.5 ? 'left' : 'right';
-    // Calculate gap safe slot around player's height or slightly adjusted
-    const gapY = Math.max(160, Math.min(640, py + (Math.random() - 0.5) * 80));
-    this.swordWalls.push(new SwordWallEntity(dir, gapY, 520));
-    
+    const gapY = Math.max(180, Math.min(720, py + (Math.random() - 0.5) * 90));
+    this.swordWalls.push(new SwordWallEntity(dir, gapY, this.phase === BossPhase.PHASE_2 ? 600 : 540));
+
+    // Phase 2 Signature Escalation: follow-up opposite cross-wall!
+    if (this.phase === BossPhase.PHASE_2) {
+      const oppDir = dir === 'left' ? 'right' : 'left';
+      const oppGapY = Math.max(200, Math.min(700, gapY + (gapY > 450 ? -180 : 180)));
+      this.schedule(0.75, () => {
+        AudioManager.playSwordWall();
+        this.swordWalls.push(new SwordWallEntity(oppDir, oppGapY, 610));
+      });
+    }
+
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 2.4;
+    this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 1.15 : 1.45;
   }
 
   executeWallOfLight(px: number) {
+    this.attackFlareTimer = 0.5;
+    this.attackBusyTimer = 1.25;
     AudioManager.playWallOfLight();
-    // Spawn from opposite side of player to sweep arena
     const dir = px > GAME_WIDTH / 2 ? 'left' : 'right';
-    this.wallsOfLight.push(new WallOfLightEntity(dir, 420));
-
+    this.wallsOfLight.push(new WallOfLightEntity(dir, this.phase === BossPhase.PHASE_2 ? 500 : 450));
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 2.8;
+    this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 1.3 : 1.65;
   }
 
   executeOrbs(px: number, py: number) {
-    AudioManager.playOrbSpawn();
-    // Spawn 3 tracking orbs with 0.8s interval
-    for (let i = 0; i < 3; i++) {
-      setTimeout(() => {
-        if (this.isDefeated) return;
-        // Random location on the screen, generally above and away from player
-        const spawnX = px + (Math.random() > 0.5 ? 1 : -1) * (250 + Math.random() * 450);
-        const spawnY = py - 100 - Math.random() * 400;
-        
-        const angle = Math.atan2(py - spawnY, px - spawnX) + (Math.random() - 0.5) * 0.4;
-        this.orbs.push(new HomingOrb(spawnX, spawnY, angle, 360));
-      }, i * 750);
+    this.attackFlareTimer = 0.65;
+    const count = this.phase === BossPhase.PHASE_2 ? 4 : 3;
+    this.attackBusyTimer = 0.55 + count * 0.48;
+    for (let i = 0; i < count; i++) {
+      this.schedule(i * 0.52, () => {
+        this.spawnSafeOrb(px, py, this.phase === BossPhase.PHASE_2 ? 420 : 390);
+      });
     }
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 2.6;
+    this.attackCooldown = this.phase === BossPhase.PHASE_2 ? 1.2 : 1.45;
   }
 
   executeOrbBarrage(px: number, py: number) {
-    AudioManager.playOrbSpawn();
-    const spawnX = px + (Math.random() > 0.5 ? 1 : -1) * (200 + Math.random() * 300);
-    const spawnY = py - 100 - Math.random() * 350;
-    const angle = Math.atan2(py - spawnY, px - spawnX) + (Math.random() - 0.5) * 0.4;
-    this.orbs.push(new HomingOrb(spawnX, spawnY, angle, 320));
+    this.attackFlareTimer = 0.45;
+    this.attackBusyTimer = 0.75;
+    this.spawnSafeOrb(px, py, 375);
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 2.1;
+    this.attackCooldown = 1.25;
   }
 
   executeBigBeam(px: number, py: number, pvx: number, pvy: number) {
+    this.attackFlareTimer = 0.6;
+    this.attackBusyTimer = 1.2;
     AudioManager.playBigBeamCharge();
     this.bigBeams.push(new BigBeamLaser(this.x, this.y, px, py, pvx, pvy));
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 2.8;
+    this.attackCooldown = 1.7;
   }
 
   executeSpikeFloor(arena: any, px: number) {
+    this.attackFlareTimer = 0.45;
+    this.attackBusyTimer = 0.9;
     AudioManager.playSpikesErupt();
-    // Choose zone not trapping player completely
     const zone = px < GAME_WIDTH / 2 ? 'left' : 'right';
     arena.triggerSpikeFloor(zone);
     this.currentAttack = BossAttackType.IDLE;
-    this.attackCooldown = 2.0;
+    this.attackCooldown = 1.15;
   }
 
-  draw(ctx: CanvasRenderingContext2D, camY: number = 0) {
-    if (this.isDefeated) {
-      this.drawDefeatedCinematic(ctx, camY);
-      return;
+  override checkPlayerAttackCollisions(hb: any, engine: any): void {
+    if (!hb.active || hb.type !== 'nail_down') return;
+
+    for (const orb of this.orbs) {
+      if (orb.active && rectsIntersect(hb, { x: orb.x - orb.radius, y: orb.y - orb.radius, w: orb.radius * 2, h: orb.radius * 2 })) {
+        engine.player.vy = POGO_BOUNCE;
+        engine.player.hasDoubleJump = true;
+        engine.player.canDash = true;
+        hb.hasHitBoss = true;
+        orb.active = false;
+        AudioManager.playPogo();
+        engine.spawnParticles(orb.x, orb.y, 20, '#fde047', 'circle');
+      }
     }
 
-    // 1. Draw Projectiles at full opacity
-    this.beams.forEach(b => b.draw(ctx, camY));
-    this.radialSwords.forEach(s => s.draw(ctx, camY));
-    this.fallingSwords.forEach(f => f.draw(ctx, camY));
-    this.swordWalls.forEach(w => w.draw(ctx, camY));
-    this.wallsOfLight.forEach(wl => wl.draw(ctx, camY));
-    this.orbs.forEach(o => o.draw(ctx, camY));
-    this.bigBeams.forEach(bb => bb.draw(ctx, camY));
-
-    // 2. Draw Floating Feathers / Particles
-    this.particles.forEach(p => {
-      ctx.save();
-      ctx.globalAlpha = p.alpha;
-      ctx.fillStyle = p.color;
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 8;
-      ctx.beginPath();
-      ctx.ellipse(p.x, p.y - camY, p.size, p.size * 2, p.life * 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    });
-
-    // 3. Draw Teleport Divine Animation Effects
-    if (this.isTeleporting) {
-      const p = this.teleportProgress;
-      const originScreenY = this.teleportOriginY - camY;
-      const targetScreenY = this.targetY - camY;
-
-      // --- Departure Effect at Origin (Stage 1: 0 -> 0.5) ---
-      if (p < 0.55) {
-        const sub = Math.min(1, p / 0.45);
-        const invSub = 1 - sub;
-
-        ctx.save();
-        // Searing vertical pillar of pure divine light shooting upward
-        const beamWidth = 70 * invSub;
-        const gradCol = ctx.createLinearGradient(this.teleportOriginX - beamWidth, 0, this.teleportOriginX + beamWidth, 0);
-        gradCol.addColorStop(0, 'rgba(254, 240, 138, 0)');
-        gradCol.addColorStop(0.5, `rgba(255, 255, 255, ${0.9 * invSub})`);
-        gradCol.addColorStop(1, 'rgba(234, 179, 8, 0)');
-        ctx.fillStyle = gradCol;
-        ctx.fillRect(this.teleportOriginX - beamWidth, originScreenY - 600, beamWidth * 2, 800);
-
-        // Imploding golden shockwave ring at departure
-        ctx.strokeStyle = `rgba(253, 224, 71, ${0.85 * invSub})`;
-        ctx.lineWidth = 4 * invSub;
-        ctx.shadowColor = '#facc15';
-        ctx.shadowBlur = 20;
-        ctx.beginPath();
-        ctx.arc(this.teleportOriginX, originScreenY, 20 + invSub * 60, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Inner searing starburst
-        ctx.fillStyle = `rgba(255, 255, 255, ${invSub})`;
-        ctx.beginPath();
-        ctx.arc(this.teleportOriginX, originScreenY, 15 * invSub, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+    for (const sword of this.radialSwords) {
+      if (sword.active && rectsIntersect(hb, { x: sword.x - 15, y: sword.y - 15, w: 30, h: 30 })) {
+        engine.player.vy = POGO_BOUNCE;
+        engine.player.hasDoubleJump = true;
+        engine.player.canDash = true;
+        hb.hasHitBoss = true;
+        AudioManager.playPogo();
+        engine.spawnParticles(sword.x, sword.y, 15, '#ffffff', 'circle');
       }
+    }
+  }
 
-      // --- Arrival Effect at Target (Stage 2: 0.35 -> 1.0) ---
-      if (p >= 0.35) {
-        const sub = Math.min(1, (p - 0.35) / 0.65);
+  override checkPlayerHazardCollisions(engine: any, isShadeInvuln: boolean): void {
+    const px = engine.player.x + engine.player.w / 2;
+    const py = engine.player.y + engine.player.h / 2;
+    const mods = engine.modifiers;
 
-        ctx.save();
-        // Descending celestial beacon from heavens
-        const arrivalWidth = (40 + Math.sin(sub * Math.PI) * 50);
-        const arrivalAlpha = Math.sin(sub * Math.PI) * 0.95;
-        const arrGrad = ctx.createLinearGradient(this.targetX - arrivalWidth, 0, this.targetX + arrivalWidth, 0);
-        arrGrad.addColorStop(0, 'rgba(254, 240, 138, 0)');
-        arrGrad.addColorStop(0.3, `rgba(253, 224, 71, ${arrivalAlpha * 0.7})`);
-        arrGrad.addColorStop(0.5, `rgba(255, 255, 255, ${arrivalAlpha})`);
-        arrGrad.addColorStop(0.7, `rgba(253, 224, 71, ${arrivalAlpha * 0.7})`);
-        arrGrad.addColorStop(1, 'rgba(234, 179, 8, 0)');
-        ctx.fillStyle = arrGrad;
-        ctx.fillRect(this.targetX - arrivalWidth, targetScreenY - 800, arrivalWidth * 2, 1000);
+    for (const beam of this.beams) {
+      if (beam.checkCollision(px, py, 14)) {
+        DamageSystem.applyDamageToPlayer(engine.player, 2, 'Absolute Radiance - Beam Burst', engine.player.facing * -200, -220, mods, engine, 'beam');
+        engine.screenShake = 0.22;
+        break;
+      }
+    }
 
-        // Expanding concentric summoning rings with divine glyph marks
-        ctx.shadowColor = '#fde047';
-        ctx.shadowBlur = 22;
+    for (const sword of this.radialSwords) {
+      if (sword.checkCollision(px, py, 14)) {
+        DamageSystem.applyDamageToPlayer(engine.player, 2, 'Absolute Radiance - Radial Sword', Math.cos(sword.angle) > 0 ? 250 : -250, -200, mods, engine, 'radial_sword');
+        engine.screenShake = 0.18;
+        break;
+      }
+    }
 
-        const ringR1 = sub * 85;
-        ctx.strokeStyle = `rgba(254, 240, 138, ${Math.sin(sub * Math.PI) * 0.9})`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(this.targetX, targetScreenY, ringR1, 0, Math.PI * 2);
-        ctx.stroke();
+    for (const fSword of this.fallingSwords) {
+      if (fSword.checkCollision(px, py, 14)) {
+        DamageSystem.applyDamageToPlayer(engine.player, 2, 'Absolute Radiance - Falling Sword', 0, -200, mods, engine, 'falling_sword');
+        engine.screenShake = 0.18;
+        break;
+      }
+    }
 
-        // Outer glyph ring
-        const ringR2 = sub * 125;
-        ctx.strokeStyle = `rgba(234, 179, 8, ${Math.sin(sub * Math.PI) * 0.6})`;
-        ctx.lineWidth = 2;
-        ctx.setLineDash([8, 8]);
-        ctx.beginPath();
-        ctx.arc(this.targetX, targetScreenY, ringR2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
+    for (const sWall of this.swordWalls) {
+      if (sWall.checkCollision(px, py, 14, isShadeInvuln)) {
+        DamageSystem.applyDamageToPlayer(engine.player, 2, 'Absolute Radiance - Sword Wall', sWall.direction === 'left' ? 300 : -300, -200, mods, engine, 'sword_wall');
+        engine.screenShake = 0.2;
+        break;
+      }
+    }
 
-        // Radial golden spokes
-        for (let s = 0; s < 8; s++) {
-          const ang = (s / 8) * Math.PI * 2 + p * 3;
-          ctx.strokeStyle = `rgba(255, 255, 255, ${Math.sin(sub * Math.PI) * 0.7})`;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(this.targetX + Math.cos(ang) * (ringR1 * 0.6), targetScreenY + Math.sin(ang) * (ringR1 * 0.6));
-          ctx.lineTo(this.targetX + Math.cos(ang) * ringR1, targetScreenY + Math.sin(ang) * ringR1);
-          ctx.stroke();
+    for (const lWall of this.wallsOfLight) {
+      if (lWall.checkCollision(px, py, isShadeInvuln)) {
+        DamageSystem.applyDamageToPlayer(engine.player, 2, 'Absolute Radiance - Wall of Light', lWall.direction === 'left' ? 350 : -350, -200, mods, engine, 'wall_of_light');
+        engine.screenShake = 0.22;
+        break;
+      }
+    }
+
+    for (const orb of this.orbs) {
+      if (orb.checkCollision(px, py, 14)) {
+        if (isShadeInvuln) {
+          orb.active = false;
+          AudioManager.playNailHit();
+          engine.spawnParticles(orb.x, orb.y, 15, '#94a3b8', 'square');
+        } else {
+          orb.active = false;
+          DamageSystem.applyDamageToPlayer(engine.player, 2, 'Absolute Radiance - Homing Orb', orb.vx > 0 ? 250 : -250, -200, mods, engine, 'homing_orb');
+          engine.screenShake = 0.2;
+          engine.spawnParticles(orb.x, orb.y, 25, '#fde047', 'circle');
         }
-
-        ctx.restore();
+        break;
       }
     }
 
-    const drawX = this.x + this.shudderOffset;
-    const drawY = this.y - camY;
-
-    // 4. Draw Boss Entity with dynamic stretch/fade transformations
-    ctx.save();
-    ctx.translate(drawX, drawY);
-    ctx.scale(this.teleportScaleX, this.teleportScaleY);
-    ctx.globalAlpha = Math.max(0, Math.min(1, this.teleportAlpha));
-
-    // A. Draw Celestial Sun Halo behind Boss
-    ctx.save();
-    ctx.translate(0, -20);
-    ctx.rotate(this.haloRotation);
-    ctx.shadowColor = '#facc15';
-    ctx.shadowBlur = 24;
-
-    const haloRays = 12;
-    for (let i = 0; i < haloRays; i++) {
-      ctx.rotate((Math.PI * 2) / haloRays);
-      ctx.fillStyle = i % 2 === 0 ? '#fef08a' : '#fde047';
-      ctx.beginPath();
-      ctx.moveTo(40, -4);
-      ctx.lineTo(85, 0);
-      ctx.lineTo(40, 4);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // B. Draw Divine Wings
-    ctx.save();
-    ctx.translate(0, -10);
-    const wingFlap = Math.sin(this.wingAngle) * 0.18;
-
-    // Left Wing
-    ctx.save();
-    ctx.rotate(-0.35 + wingFlap);
-    this.drawDetailedWing(ctx, -1);
-    ctx.restore();
-
-    // Right Wing
-    ctx.save();
-    ctx.rotate(0.35 - wingFlap);
-    this.drawDetailedWing(ctx, 1);
-    ctx.restore();
-    ctx.restore();
-
-    // C. Divine Robe & Body (Goddess of Light)
-    // Glowing Aura
-    const bodyGlow = ctx.createRadialGradient(0, 0, 10, 0, 0, this.isAtomicRadiance ? 90 : 70);
-    if (this.isAtomicRadiance) {
-      bodyGlow.addColorStop(0, '#ffffff');
-      bodyGlow.addColorStop(0.3, '#06b6d4');
-      bodyGlow.addColorStop(0.7, '#f97316');
-      bodyGlow.addColorStop(1, 'rgba(6, 182, 212, 0)');
-    } else {
-      bodyGlow.addColorStop(0, '#ffffff');
-      bodyGlow.addColorStop(0.4, '#fef08a');
-      bodyGlow.addColorStop(0.8, '#eab308');
-      bodyGlow.addColorStop(1, 'rgba(234, 179, 8, 0)');
-    }
-    ctx.fillStyle = bodyGlow;
-    ctx.beginPath();
-    ctx.arc(0, 0, this.isAtomicRadiance ? 90 : 70, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (this.isAtomicRadiance) {
-      ctx.strokeStyle = 'rgba(6, 182, 212, 0.8)';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(0, 0, 65 + Math.sin(this.stateTimer * 15) * 12, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(249, 115, 22, 0.7)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, 85 + Math.cos(this.stateTimer * 12) * 15, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Flowing Robes
-    ctx.shadowColor = '#facc15';
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.moveTo(0, -35);
-    ctx.bezierCurveTo(45, 0, 35, 75, 0, 85);
-    ctx.bezierCurveTo(-35, 75, -45, 0, 0, -35);
-    ctx.closePath();
-    ctx.fill();
-
-    // Crown & Face Mask
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.ellipse(0, -35, 26, 32, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Glowing Golden Eyes
-    ctx.shadowColor = '#fbbf24';
-    ctx.shadowBlur = 14;
-    ctx.fillStyle = '#f59e0b';
-    ctx.beginPath();
-    ctx.ellipse(-10, -35, 4, 10, -0.15, 0, Math.PI * 2);
-    ctx.ellipse(10, -35, 4, 10, 0.15, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Radiant Crown Antlers / Horns
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(-12, -60);
-    ctx.quadraticCurveTo(-35, -95, -50, -110);
-    ctx.moveTo(12, -60);
-    ctx.quadraticCurveTo(35, -95, 50, -110);
-    ctx.stroke();
-
-    // Cracks if in final execution phase
-    if (this.vulnerableToFinish) {
-      ctx.strokeStyle = '#020617';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(-15, -45);
-      ctx.lineTo(0, -30);
-      ctx.lineTo(12, -50);
-      ctx.lineTo(5, -15);
-      ctx.stroke();
-    }
-
-    ctx.restore(); // Restore Boss Entity transform
-
-    // 5. Draw Transition Stagger Void Tendrils
-    if (this.phase === BossPhase.TRANSITION_3_4) {
-      ctx.save();
-      ctx.strokeStyle = '#020617';
-      ctx.lineWidth = 6;
-      ctx.shadowColor = '#000000';
-      ctx.shadowBlur = 12;
-      for (let i = 0; i < 6; i++) {
-        const angle = (i / 6) * Math.PI * 2;
-        const dist = 50 * (1 - this.voidTendrilProg);
-        ctx.beginPath();
-        ctx.moveTo(drawX + Math.cos(angle) * 120, drawY + 180);
-        ctx.quadraticCurveTo(drawX, drawY + 40, drawX + Math.cos(angle) * dist, drawY + Math.sin(angle) * dist);
-        ctx.stroke();
+    for (const bBeam of this.bigBeams) {
+      if (bBeam.checkCollision(px, py, 14)) {
+        DamageSystem.applyDamageToPlayer(engine.player, 2, 'Absolute Radiance - Big Beam', 0, -260, mods, engine, 'big_beam');
+        engine.screenShake = 0.28;
+        break;
       }
-      ctx.restore();
     }
   }
 
-  drawDetailedWing(ctx: CanvasRenderingContext2D, dir: number) {
-    ctx.save();
-    ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = '#facc15';
-    ctx.shadowBlur = 20;
-
-    // 5 Layered Feather Prongs with harmonic independent feather articulation
-    for (let f = 0; f < 5; f++) {
-      const featherLag = Math.sin(this.wingAngle + f * 0.45) * 7;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.bezierCurveTo(
-        dir * (40 + f * 18), -20 - f * 14 + featherLag,
-        dir * (85 + f * 22), -38 - f * 16 + featherLag,
-        dir * (120 + f * 26), -18 - f * 8 + featherLag
-      );
-      ctx.bezierCurveTo(
-        dir * (75 + f * 18), 12 + f * 10 + featherLag,
-        dir * (30 + f * 8), 22 + f * 5,
-        0, 0
-      );
-      ctx.fill();
-
-      // Golden quill spine on each feather
-      ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-
-      // Shimmering stardust quill highlight
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(dir * (110 + f * 24), -18 - f * 8 + featherLag);
-      ctx.stroke();
-    }
-    ctx.restore();
+  override draw(ctx: CanvasRenderingContext2D, camY: number = 0): void {
+    renderRadianceBoss(ctx, this, camY);
   }
 
-  drawDefeatedCinematic(ctx: CanvasRenderingContext2D, camY: number = 0) {
-    const drawX = this.x;
-    const drawY = this.y - camY;
-    const prog = Math.min(1, this.stateTimer / 3.0);
-
-    ctx.save();
-    // Radial light explosion being swallowed by Void
-    ctx.fillStyle = `rgba(255, 255, 255, ${1 - prog})`;
-    ctx.beginPath();
-    ctx.arc(drawX, drawY, prog * 300, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Black Void tendrils surging inward
-    ctx.strokeStyle = '#020617';
-    ctx.lineWidth = 10;
-    for (let i = 0; i < 16; i++) {
-      const angle = (i / 16) * Math.PI * 2;
-      const reach = (1 - prog) * 250;
-      ctx.beginPath();
-      ctx.moveTo(drawX + Math.cos(angle) * 350, drawY + Math.sin(angle) * 350);
-      ctx.lineTo(drawX + Math.cos(angle) * reach, drawY + Math.sin(angle) * reach);
-      ctx.stroke();
+  override onAttackEnd(_endedAttack: string): void {
+    this.scheduledActions = [];
+    if (this.particles.length > 16) {
+      this.particles.splice(0, this.particles.length - 16);
     }
-    ctx.restore();
   }
 
-  destroy() {
+  override destroy(): void {
+    this.scheduledActions = [];
     this.beams = [];
     this.radialSwords = [];
     this.fallingSwords = [];
@@ -1159,6 +984,6 @@ export class BossAI {
     this.orbs = [];
     this.bigBeams = [];
     this.particles = [];
-    this.recentAttacks = [];
+    this.attackSelector.clear();
   }
 }
