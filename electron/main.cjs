@@ -54,7 +54,14 @@ function saveWindowState(win) {
 
 function createWindow() {
   const saved = loadWindowState();
-  const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+  const unpackedIconPath = path.join(
+    process.resourcesPath || '',
+    'app.asar.unpacked',
+    'build',
+    'icon.png'
+  );
+  const localIconPath = path.join(__dirname, '..', 'build', 'icon.png');
+  const iconPath = fs.existsSync(unpackedIconPath) ? unpackedIconPath : localIconPath;
 
   Menu.setApplicationMenu(null);
 

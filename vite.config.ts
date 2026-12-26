@@ -12,6 +12,16 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      ...(isElectronBuild
+        ? [
+            {
+              name: 'strip-crossorigin-for-electron',
+              transformIndexHtml(html: string) {
+                return html.replace(/\s+crossorigin(?:="[^"]*")?/g, '');
+              },
+            },
+          ]
+        : []),
       ...(!isElectronBuild
         ? [
             VitePWA({

@@ -1,6 +1,7 @@
 appId: com.vazioeluz.game
 productName: Vazio e Luz
 copyright: Copyright © 2026 Vazio e Luz
+npmRebuild: false
 directories:
   output: release
   buildResources: build
@@ -9,7 +10,10 @@ files:
   - electron/**/*
   - build/icon.png
   - package.json
+  - "!node_modules/**/*"
 asar: true
+asarUnpack:
+  - build/icon.png
 compression: maximum
 win:
   icon: build/icon.png
