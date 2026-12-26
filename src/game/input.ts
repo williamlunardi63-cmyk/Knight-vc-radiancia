@@ -205,8 +205,14 @@ export class Input {
     if (!activeGp) {
       this.gamepadCurrButtons.length = 0;
       this.gamepadPrevButtons.length = 0;
-      this.gamepadPrevDirs = { left: false, right: false, up: false, down: false };
-      this.gamepadCurrDirs = { left: false, right: false, up: false, down: false };
+      this.gamepadPrevDirs.left = false;
+      this.gamepadPrevDirs.right = false;
+      this.gamepadPrevDirs.up = false;
+      this.gamepadPrevDirs.down = false;
+      this.gamepadCurrDirs.left = false;
+      this.gamepadCurrDirs.right = false;
+      this.gamepadCurrDirs.up = false;
+      this.gamepadCurrDirs.down = false;
       return;
     }
 
@@ -219,13 +225,14 @@ export class Input {
     }
 
     const deadzone = 0.32;
-    this.gamepadPrevDirs = { ...this.gamepadCurrDirs };
-    this.gamepadCurrDirs = {
-      left: (activeGp.axes[0] ?? 0) < -deadzone || Boolean(activeGp.buttons[14]?.pressed),
-      right: (activeGp.axes[0] ?? 0) > deadzone || Boolean(activeGp.buttons[15]?.pressed),
-      up: (activeGp.axes[1] ?? 0) < -deadzone || Boolean(activeGp.buttons[12]?.pressed),
-      down: (activeGp.axes[1] ?? 0) > deadzone || Boolean(activeGp.buttons[13]?.pressed),
-    };
+    this.gamepadPrevDirs.left = this.gamepadCurrDirs.left;
+    this.gamepadPrevDirs.right = this.gamepadCurrDirs.right;
+    this.gamepadPrevDirs.up = this.gamepadCurrDirs.up;
+    this.gamepadPrevDirs.down = this.gamepadCurrDirs.down;
+    this.gamepadCurrDirs.left = (activeGp.axes[0] ?? 0) < -deadzone || Boolean(activeGp.buttons[14]?.pressed);
+    this.gamepadCurrDirs.right = (activeGp.axes[0] ?? 0) > deadzone || Boolean(activeGp.buttons[15]?.pressed);
+    this.gamepadCurrDirs.up = (activeGp.axes[1] ?? 0) < -deadzone || Boolean(activeGp.buttons[12]?.pressed);
+    this.gamepadCurrDirs.down = (activeGp.axes[1] ?? 0) > deadzone || Boolean(activeGp.buttons[13]?.pressed);
   }
 
   isGamepadButtonDown(btnIndex: number): boolean {

@@ -10,6 +10,8 @@ import { usePWAInstall } from './hooks/usePWAInstall';
 import { BossManager } from './game/boss/BossRegistry';
 import { AudioManager } from './audio/AudioManager';
 import { Download, Sparkles } from 'lucide-react';
+import { SettingsManager } from './game/settings';
+import { initSmartHardwareCalibration, applyUiZoom, getCachedHardwareReport, computeOptimalUiZoom } from './utils/hardwareAdvisor';
 
 const GameCanvas = React.lazy(() => import('./components/GameCanvas').then(m => ({ default: m.GameCanvas })));
 const CustomCursorEffects = React.lazy(() => import('./components/CustomCursorEffects').then(m => ({ default: m.CustomCursorEffects })));
@@ -306,6 +308,58 @@ export default function App() {
       window.removeEventListener('keydown', handleF11Web);
       document.removeEventListener('fullscreenchange', handleBrowserFsChange);
       unsubFullscreen?.();
+    };
+  }, []);
+
+  // Smart PC hardware calibration & adaptive zoom — strictly for the Windows Electron (.exe) app
+  useEffect(() => {
+    let active = true;
+    const desktop = window.desktopAPI;
+
+    // Ensure web preview never inherits CSS zoom
+    const rootEl = document.getElementById('root');
+    if (rootEl && (rootEl.style as any).zoom) {
+      (rootEl.style as any).zoom = '';
+    }
+
+    if (!desktop?.isElectron) {
+      initSmartHardwareCalibration().catch(() => {});
+      return;
+    }
+
+    initSmartHardwareCalibration().catch(() => {});
+
+    const saveZoom = (next: number, mode: 'auto' | 'manual') => {
+      const clamped = applyUiZoom(next);
+      SettingsManager.updateVideoGraphics({ uiZoom: clamped, uiZoomMode: mode });
+    };
+
+    const handleWheelZoom = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const current = SettingsManager.load().videoGraphics.uiZoom ?? 1.0;
+      const step = e.deltaY < 0 ? 0.05 : -0.05;
+      saveZoom(current + step, 'manual');
+    };
+
+    const unsubZoomChange = desktop.onZoomChange?.((factor) => {
+      if (!active) return;
+      SettingsManager.updateVideoGraphics({ uiZoom: factor, uiZoomMode: 'manual' });
+    });
+
+    const unsubZoomReset = desktop.onZoomResetAuto?.(() => {
+      if (!active) return;
+      const rep = getCachedHardwareReport();
+      const autoZoom = rep ? rep.recommendedZoom : computeOptimalUiZoom(window.screen.availWidth, window.screen.availHeight);
+      saveZoom(autoZoom, 'auto');
+    });
+
+    window.addEventListener('wheel', handleWheelZoom, { passive: false });
+    return () => {
+      active = false;
+      window.removeEventListener('wheel', handleWheelZoom);
+      unsubZoomChange?.();
+      unsubZoomReset?.();
     };
   }, []);
 

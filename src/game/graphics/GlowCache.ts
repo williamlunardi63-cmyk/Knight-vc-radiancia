@@ -5,7 +5,25 @@ const glowSpriteCache = new Map<string, HTMLCanvasElement>();
 const gradSpriteCache = new Map<string, HTMLCanvasElement>();
 const maskSpriteCache = new Map<string, HTMLCanvasElement>();
 let cachedVignette: HTMLCanvasElement | null = null;
-const MAX_CACHE_ENTRIES = 64;
+let maxCacheEntries = 64;
+
+/**
+ * Adjusts offscreen canvas cache capacity dynamically based on detected PC RAM budget.
+ */
+export function setGraphicsCacheLimit(limit: number): void {
+  const safe = Math.max(12, Math.min(128, Math.round(limit)));
+  maxCacheEntries = safe;
+  while (glowSpriteCache.size > maxCacheEntries) {
+    const firstKey = glowSpriteCache.keys().next().value;
+    if (firstKey === undefined) break;
+    glowSpriteCache.delete(firstKey);
+  }
+  while (gradSpriteCache.size > maxCacheEntries) {
+    const firstKey = gradSpriteCache.keys().next().value;
+    if (firstKey === undefined) break;
+    gradSpriteCache.delete(firstKey);
+  }
+}
 
 let activeFxScope: string | null = null;
 const scopedGlowKeys = new Map<string, Set<string>>();
@@ -95,7 +113,7 @@ export function getGlowSprite(color: string, radius: number = 64): HTMLCanvasEle
   const existing = glowSpriteCache.get(key);
   if (existing) return existing;
 
-  if (glowSpriteCache.size >= MAX_CACHE_ENTRIES) {
+  if (glowSpriteCache.size >= maxCacheEntries) {
     const firstKey = glowSpriteCache.keys().next().value;
     if (firstKey) glowSpriteCache.delete(firstKey);
   }
@@ -150,7 +168,7 @@ export function getVerticalGradientSprite(
   gCtx.fillStyle = grad;
   gCtx.fillRect(0, 0, 2, 512);
 
-  if (gradSpriteCache.size >= MAX_CACHE_ENTRIES) {
+  if (gradSpriteCache.size >= maxCacheEntries) {
     const firstKey = gradSpriteCache.keys().next().value;
     if (firstKey) gradSpriteCache.delete(firstKey);
   }
@@ -185,7 +203,7 @@ export function getHorizontalGradientSprite(
   gCtx.fillStyle = grad;
   gCtx.fillRect(0, 0, width, 2);
 
-  if (gradSpriteCache.size >= MAX_CACHE_ENTRIES) {
+  if (gradSpriteCache.size >= maxCacheEntries) {
     const firstKey = gradSpriteCache.keys().next().value;
     if (firstKey) gradSpriteCache.delete(firstKey);
   }

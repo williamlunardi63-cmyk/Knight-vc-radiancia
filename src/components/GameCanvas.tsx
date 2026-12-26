@@ -96,7 +96,7 @@ export function GameCanvas({ onGameOver, onVictory, onBackToMenu }: GameCanvasPr
       const vg = s.videoGraphics;
       const targetW = vg?.customWidth || Math.round(1600 * (vg?.resolutionScale ?? 1.0));
       const targetH = vg?.customHeight || Math.round(900 * (vg?.resolutionScale ?? 1.0));
-      setCanvasDimensions({ w: targetW, h: targetH });
+      setCanvasDimensions((prev) => (prev.w === targetW && prev.h === targetH ? prev : { w: targetW, h: targetH }));
     });
     return unsub;
   }, []);

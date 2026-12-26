@@ -47,6 +47,15 @@ import {
   setForcePlatformMode,
   PlatformDetection
 } from '../utils/platformDetection';
+import {
+  analyzeHardwareAndDisplay,
+  applyHardwareReport,
+  applyUiZoom,
+  getCachedHardwareReport,
+  subscribeHardwareReport,
+  computeOptimalUiZoom,
+  HardwareReport
+} from '../utils/hardwareAdvisor';
 
 interface SettingsMenuProps {
   onClose: () => void;
@@ -64,6 +73,8 @@ export function SettingsMenu({ onClose }: SettingsMenuProps) {
   const [customWInput, setCustomWInput] = useState<string>('1600');
   const [customHInput, setCustomHInput] = useState<string>('900');
   const [resolutionFeedback, setResolutionFeedback] = useState<string | null>(null);
+  const [hwReport, setHwReport] = useState<HardwareReport | null>(() => getCachedHardwareReport());
+  const [isAnalyzingHw, setIsAnalyzingHw] = useState(false);
 
   useEffect(() => {
     const loaded = SettingsManager.load();
@@ -79,13 +90,44 @@ export function SettingsMenu({ onClose }: SettingsMenuProps) {
     const handlePlatformChange = () => {
       setPlatformInfo(detectPlatform());
     };
+    const unsubHw = subscribeHardwareReport((rep) => setHwReport(rep));
+    const unsubSettings = SettingsManager.subscribe((s) => {
+      setGraphics(s.videoGraphics);
+    });
     window.addEventListener('platform-changed', handlePlatformChange);
     window.addEventListener('desktop-framing-applied', handlePlatformChange);
     return () => {
+      unsubHw();
+      unsubSettings();
       window.removeEventListener('platform-changed', handlePlatformChange);
       window.removeEventListener('desktop-framing-applied', handlePlatformChange);
     };
   }, []);
+
+  const handleSmartReanalyze = async () => {
+    AudioManager.playSound('apply');
+    setIsAnalyzingHw(true);
+    try {
+      const report = await analyzeHardwareAndDisplay();
+      const applied = applyHardwareReport(report, true);
+      setHwReport(report);
+      setGraphics(applied);
+      setCustomWInput(String(applied.customWidth || report.recommendedWidth));
+      setCustomHInput(String(applied.customHeight || report.recommendedHeight));
+      setResolutionFeedback(
+        `Ajuste automático aplicado: ${report.recommendedWidth}×${report.recommendedHeight} • ${report.recommendedFps} Hz • Zoom ${Math.round(report.recommendedZoom * 100)}%.`
+      );
+      setTimeout(() => setResolutionFeedback(null), 4500);
+    } finally {
+      setIsAnalyzingHw(false);
+    }
+  };
+
+  const handleUiZoomChange = (val: number, mode: 'auto' | 'manual' = 'manual') => {
+    const clamped = applyUiZoom(val);
+    handleGraphicsChange('uiZoom', clamped);
+    handleGraphicsChange('uiZoomMode', mode);
+  };
 
   const handleRedetectAndFrame = () => {
     AudioManager.playSound('apply');
@@ -462,6 +504,111 @@ export function SettingsMenu({ onClose }: SettingsMenuProps) {
                 <div className="text-xs font-sans font-medium text-emerald-300 bg-emerald-950/80 border border-emerald-500/50 px-4 py-2 rounded-xl">
                   {resolutionFeedback}
                 </div>
+              )}
+
+              {/* SMART AUTO HARDWARE & ZOOM CARD — Windows Desktop (.exe) Only */}
+              {window.desktopAPI?.isElectron && (
+              <div className="p-4 sm:p-5 rounded-2xl border border-amber-500/40 bg-slate-950/75 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 shrink-0">
+                      <Gauge className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-amber-200 uppercase tracking-wider">
+                        Ajuste Inteligente do PC &amp; Tela
+                      </div>
+                      <p className="text-xs font-sans text-slate-400 mt-0.5 leading-snug">
+                        Lê monitor, taxa de atualização (Hz), proporção, CPU, GPU e RAM para equilibrar fluidez e zoom sem apertar os menus.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSmartReanalyze}
+                    disabled={isAnalyzingHw}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-sans font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isAnalyzingHw ? 'animate-spin' : ''}`} />
+                    <span>{isAnalyzingHw ? 'Analisando...' : 'Reanalisar e Aplicar'}</span>
+                  </button>
+                </div>
+
+                {hwReport && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-sans">
+                    <div className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800">
+                      <div className="text-slate-500 uppercase text-[9px] tracking-wider">Monitor</div>
+                      <div className="text-slate-100 font-mono font-semibold">
+                        {hwReport.screenWidth}×{hwReport.screenHeight} ({hwReport.aspectRatioLabel})
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800">
+                      <div className="text-slate-500 uppercase text-[9px] tracking-wider">Meta Fluida</div>
+                      <div className="text-amber-300 font-mono font-semibold">
+                        {hwReport.refreshRateHz} Hz • Alvo {graphics.targetFps || hwReport.recommendedFps} FPS
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800">
+                      <div className="text-slate-500 uppercase text-[9px] tracking-wider">Uso CPU / GPU</div>
+                      <div className="text-cyan-300 font-mono font-semibold">
+                        {hwReport.resourceBudget.cpuPercent}% / {hwReport.resourceBudget.gpuPercent}%
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800">
+                      <div className="text-slate-500 uppercase text-[9px] tracking-wider">Orçamento RAM</div>
+                      <div className="text-emerald-300 font-mono font-semibold">
+                        até {graphics.ramBudgetMb ?? hwReport.resourceBudget.ramMb} MB
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+                  <div className="flex-1 flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-xs font-sans">
+                      <span className="text-slate-200 font-semibold">
+                        Zoom da Interface <span className="text-slate-500 font-normal">(ou segure Ctrl + Scroll)</span>
+                      </span>
+                      <span className="font-mono text-amber-300">
+                        {Math.round((graphics.uiZoom ?? 1) * 100)}%
+                        {graphics.uiZoomMode === 'auto' ? ' • Auto' : ''}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.65"
+                      max="1.25"
+                      step="0.01"
+                      value={graphics.uiZoom ?? 1}
+                      onChange={(e) => handleUiZoomChange(parseFloat(e.target.value), 'manual')}
+                      className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-400"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const autoZoom = hwReport
+                          ? hwReport.recommendedZoom
+                          : computeOptimalUiZoom(window.screen.availWidth, window.screen.availHeight);
+                        handleUiZoomChange(autoZoom, 'auto');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-sans text-xs font-bold"
+                    >
+                      Zoom Auto
+                    </button>
+                    <label className="flex items-center gap-2 text-xs font-sans text-slate-300 cursor-pointer select-none pl-1">
+                      <input
+                        type="checkbox"
+                        checked={graphics.autoOptimize !== false}
+                        onChange={(e) => handleGraphicsChange('autoOptimize', e.target.checked)}
+                        className="w-4 h-4 accent-amber-400 cursor-pointer"
+                      />
+                      <span>Auto ao abrir</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
               )}
 
               {/* ULTRA OPTIMIZATION HERO CARD */}

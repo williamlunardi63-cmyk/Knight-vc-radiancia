@@ -102,6 +102,12 @@ export interface VideoGraphicsSettings {
   simplifiedBackground: boolean; // Fundo minimalista ultra rápido (sem gradientes múltiplos nem god rays)
   selectedBackground: 'default' | 'pantheon' | 'atomic' | 'radiance' | 'void' | 'eternal'; // Fundo selecionado
   knightSkin?: KnightSkinMode; // Visual do Cavaleiro (Reconstruído inspirado ou Original Clássico)
+  autoOptimize?: boolean; // Detectar hardware e ajustar automaticamente ao iniciar / trocar de monitor
+  uiZoom?: number; // Escala da interface (0.60 - 1.25)
+  uiZoomMode?: 'auto' | 'manual';
+  maxParticlesBudget?: number; // Limite dinâmico de partículas calculado para o PC
+  maxCacheEntriesBudget?: number; // Limite dinâmico de cache gráfico em RAM
+  ramBudgetMb?: number; // Orçamento de memória alvo em MB
 }
 
 export type KnightSkinMode = 'reconstructed' | 'classic';
@@ -133,6 +139,9 @@ export const DEFAULT_VIDEO_GRAPHICS_SETTINGS: VideoGraphicsSettings = {
   simplifiedBackground: false,
   selectedBackground: 'default',
   knightSkin: 'reconstructed',
+  autoOptimize: false,
+  uiZoom: 1.0,
+  uiZoomMode: 'auto',
 };
 
 export interface SettingsData {
@@ -186,11 +195,24 @@ export const SettingsManager = {
           const isTouch = isTouchDevice();
           // Touch controls are automatically active on mobile, and disabled on PC
           const touchVal = isTouch ? (parsed.touchExplicitlySet ? !!parsed.touchControls : true) : false;
+          const isElectron = typeof window !== 'undefined' && window.desktopAPI?.isElectron === true;
+          const mergedVideo: VideoGraphicsSettings = {
+            ...DEFAULT_VIDEO_GRAPHICS_SETTINGS,
+            ...(parsed.videoGraphics || {}),
+          };
+          if (!isElectron) {
+            mergedVideo.autoOptimize = false;
+            mergedVideo.uiZoom = 1.0;
+            mergedVideo.uiZoomMode = 'auto';
+            delete mergedVideo.maxParticlesBudget;
+            delete mergedVideo.maxCacheEntriesBudget;
+            delete mergedVideo.ramBudgetMb;
+          }
 
           cachedSettingsData = {
             version: 1,
             audio: { ...DEFAULT_AUDIO_SETTINGS, ...(parsed.audio || {}) },
-            videoGraphics: { ...DEFAULT_VIDEO_GRAPHICS_SETTINGS, ...(parsed.videoGraphics || {}) },
+            videoGraphics: mergedVideo,
             controls: { ...DEFAULT_CONTROLS, ...parsed.controls },
             touchControls: touchVal,
             touchExplicitlySet: parsed.touchExplicitlySet,

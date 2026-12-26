@@ -1,6 +1,7 @@
-const { app, BrowserWindow, ipcMain, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 // High-performance flags tailored for a low-latency 2D boss-rush game on Windows
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -114,13 +115,28 @@ function createWindow() {
       return;
     }
 
-    // Prevent browser zoom hotkeys from breaking canvas framing
-    if (
-      (input.control || input.meta) &&
-      (input.key === '+' || input.key === '=' || input.key === '-' || input.key === '0')
-    ) {
-      event.preventDefault();
-      return;
+    // Smart zoom shortcuts (Ctrl + / - / 0) handled cleanly via setZoomFactor
+    if (input.control || input.meta) {
+      const k = input.key;
+      if (k === '+' || k === '=') {
+        event.preventDefault();
+        const next = Math.min(1.25, Math.round((mainWindow.webContents.getZoomFactor() + 0.05) * 100) / 100);
+        mainWindow.webContents.setZoomFactor(next);
+        mainWindow.webContents.send('desktop:zoom-changed', next);
+        return;
+      }
+      if (k === '-') {
+        event.preventDefault();
+        const next = Math.max(0.6, Math.round((mainWindow.webContents.getZoomFactor() - 0.05) * 100) / 100);
+        mainWindow.webContents.setZoomFactor(next);
+        mainWindow.webContents.send('desktop:zoom-changed', next);
+        return;
+      }
+      if (k === '0') {
+        event.preventDefault();
+        mainWindow.webContents.send('desktop:zoom-reset-auto');
+        return;
+      }
     }
 
     // Disable accidental F5/Ctrl+R reload in release builds
@@ -199,6 +215,51 @@ ipcMain.handle('desktop:open-external', (_event, url) => {
     return shell.openExternal(url);
   }
   return undefined;
+});
+
+ipcMain.handle('desktop:set-zoom', (_event, factor) => {
+  if (!mainWindow || typeof factor !== 'number' || Number.isNaN(factor)) return 1;
+  const clamped = Math.max(0.6, Math.min(1.25, Math.round(factor * 100) / 100));
+  mainWindow.webContents.setZoomFactor(clamped);
+  return clamped;
+});
+
+ipcMain.handle('desktop:get-zoom', () => {
+  if (!mainWindow) return 1;
+  return Math.round(mainWindow.webContents.getZoomFactor() * 100) / 100;
+});
+
+ipcMain.handle('desktop:get-hardware-info', () => {
+  const cpus = os.cpus() || [];
+  const totalRamBytes = os.totalmem() || 0;
+  const freeRamBytes = os.freemem() || 0;
+
+  let display = null;
+  try {
+    display = mainWindow
+      ? screen.getDisplayMatching(mainWindow.getBounds())
+      : screen.getPrimaryDisplay();
+  } catch {
+    display = null;
+  }
+
+  return {
+    cpuCores: cpus.length || 2,
+    cpuModel: cpus[0]?.model || 'CPU',
+    cpuSpeedMhz: cpus[0]?.speed || 0,
+    totalRamGb: Math.round((totalRamBytes / (1024 ** 3)) * 10) / 10,
+    freeRamGb: Math.round((freeRamBytes / (1024 ** 3)) * 10) / 10,
+    display: display
+      ? {
+          width: display.size.width,
+          height: display.size.height,
+          workAreaWidth: display.workAreaSize.width,
+          workAreaHeight: display.workAreaSize.height,
+          scaleFactor: display.scaleFactor || 1,
+          refreshRate: display.displayFrequency || 60,
+        }
+      : null,
+  };
 });
 
 app.on('second-instance', () => {

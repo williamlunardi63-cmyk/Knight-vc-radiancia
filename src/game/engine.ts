@@ -1387,7 +1387,12 @@ export class GameEngine {
       return;
     }
 
-    const maxLimit = quality === 'low' ? 35 : quality === 'medium' ? 75 : 140;
+    const isElectron = typeof window !== 'undefined' && window.desktopAPI?.isElectron === true;
+    const budgetMax = isElectron && typeof settings?.maxParticlesBudget === 'number' && settings.maxParticlesBudget >= 0
+      ? settings.maxParticlesBudget
+      : (quality === 'low' ? 35 : quality === 'medium' ? 75 : 140);
+    if (budgetMax <= 0) return;
+    const maxLimit = Math.min(budgetMax, quality === 'low' ? 40 : quality === 'medium' ? 85 : 160);
     const factor = quality === 'low' ? 0.35 : quality === 'medium' ? 0.65 : 1.0;
 
     if (this.particles.length > maxLimit) {
@@ -1495,8 +1500,12 @@ export class GameEngine {
       }
     }
 
-    // Smart Particle Pool Limit: mantém 60fps constantes sem travamentos de Garbage Collection
-    const maxParticles = isMaxOpt ? 45 : (settings?.particlesQuality === 'low' ? 35 : (settings?.particlesQuality === 'medium' ? 65 : 85));
+    // Smart Particle Pool Limit: respeita orçamento de hardware no Desktop (.exe) e mantém FPS estável
+    const defaultMax = isMaxOpt ? 45 : (settings?.particlesQuality === 'low' ? 35 : (settings?.particlesQuality === 'medium' ? 65 : 85));
+    const isElectron = typeof window !== 'undefined' && window.desktopAPI?.isElectron === true;
+    const maxParticles = isElectron && typeof settings?.maxParticlesBudget === 'number'
+      ? Math.min(defaultMax, Math.max(0, settings.maxParticlesBudget))
+      : defaultMax;
     if (this.particles.length > maxParticles) {
       this.particles.splice(0, this.particles.length - maxParticles);
     }
@@ -1879,6 +1888,9 @@ export class GameEngine {
       targetW = Math.round(GAME_WIDTH * scale);
       targetH = Math.round(GAME_HEIGHT * scale);
     }
+
+    targetW = Math.max(320, Math.min(3840, targetW));
+    targetH = Math.max(180, Math.min(2160, targetH));
 
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
       this.canvas.width = targetW;
@@ -2752,7 +2764,7 @@ export class GameEngine {
 
     let dt = (time - this.lastTime) / 1000;
     this.lastTime = time;
-    if (dt > 0.05) dt = 0.05;
+    if (dt > 0.08) dt = 0.08;
     if (dt < 0.001) dt = 0.001;
     
     this.update(dt);
